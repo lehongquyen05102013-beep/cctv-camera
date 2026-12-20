@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CCTV Camera</string>
+    <string name="file_provider_authority" translatable="false">${applicationId}.fileprovider</string>
+    <string name="notif_channel_alerts">Cảnh báo camera</string>
+    <string name="notif_channel_alerts_desc">Thông báo mất kết nối, mất luồng hình, mạng yếu và dung lượng thấp</string>
+    <string name="nav_dashboard">Tổng quan</string>
+    <string name="nav_live">Trực tiếp</string>
+    <string name="nav_devices">Thiết bị</string>
+    <string name="nav_events">Sự kiện</string>
+    <string name="nav_more">Mô-đun</string>
+    <string name="nav_ptz">PTZ</string>
+    <string name="nav_playback">Phát lại</string>
+    <string name="nav_network">Mạng</string>
+    <string name="nav_analytics">Phân tích</string>
+    <string name="nav_storage">Lưu trữ</string>
+    <string name="nav_settings">Cài đặt</string>
+    <string name="empty_no_camera_title">Chưa có camera nào được kết nối</string>
+    <string name="empty_no_camera_desc">Thêm camera bằng IP, RTSP, ONVIF hoặc tên miền DDNS. Ứng dụng không sử dụng dữ liệu giả lập.</string>
+    <string name="action_add_camera">Thêm camera</string>
+    <string name="action_scan_lan">Dò mạng LAN / ONVIF</string>
+</resources>

@@ -1,0 +1,962 @@
+package com.example.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.view.TextureView
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.analytics.AnalyticsEngine
+import com.example.analytics.VmsAnalyticsSummary
+import com.example.camera.AlertSeverity
+import com.example.camera.CameraDevice
+import com.example.camera.CameraStatus
+import com.example.camera.ConnectionType
+import com.example.camera.GridMode
+import com.example.camera.SmartLayoutEngine
+import com.example.camera.StreamQuality
+import com.example.database.ConnectionLogEntity
+import com.example.database.EventEntity
+import com.example.database.LayoutEntity
+import com.example.database.PtzPresetEntity
+import com.example.database.RecordingEntity
+import com.example.database.VmsDatabase
+import com.example.database.VmsPreferences
+import com.example.database.VmsRepository
+import com.example.database.VmsSettings
+import com.example.monitoring.VmsNotificationHelper
+import com.example.network.BandwidthManager
+import com.example.network.DiscoveredLanHost
+import com.example.network.NetworkAnalyzer
+import com.example.network.NetworkProbe
+import com.example.network.NetworkSnapshot
+import com.example.network.ProbeMetrics
+import com.example.onvif.DiscoveredOnvifDevice
+import com.example.onvif.OnvifDiscoveryClient
+import com.example.onvif.OnvifInspectionResult
+import com.example.onvif.OnvifSoapClient
+import com.example.ptz.OnvifPtzClient
+import com.example.ptz.PtzStatusReport
+import com.example.recording.LiveClipRecorder
+import com.example.recording.LocalRecordingManager
+import com.example.recording.StorageStats
+import com.example.rtsp.RtspProbeClient
+import com.example.rtsp.RtspProbeResult
+import com.example.security.PinCrypto
+import com.example.security.UrlValidator
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class VmsRoute(val route: String) {
+    DASHBOARD("dashboard"),
+    LIVE("live"),
+    DEVICES("devices"),
+    PTZ("ptz"),
+    PLAYBACK("playback"),
+    EVENTS("events"),
+    NETWORK("network"),
+    ANALYTICS("analytics"),
+    STORAGE("storage"),
+    SETTINGS("settings"),
+    MORE("more")
+}
+
+class VmsViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val db = VmsDatabase.getInstance(appContext)
+    val repository = VmsRepository(db)
+    private val prefs = VmsPreferences(appContext)
+    private val recorder = LiveClipRecorder(appContext, viewModelScope)
+
+    val cameras: StateFlow<List<CameraDevice>> = repository.cameras
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val layouts: StateFlow<List<LayoutEntity>> = repository.layouts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val events: StateFlow<List<EventEntity>> = repository.events
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val connectionLogs: StateFlow<List<ConnectionLogEntity>> = repository.connectionLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val recordings: StateFlow<List<RecordingEntity>> = repository.recordings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val settings: StateFlow<VmsSettings> = prefs.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VmsSettings())
+
+    val analytics: StateFlow<VmsAnalyticsSummary> = combine(
+        cameras, events, connectionLogs
+    ) { cams, evts, logs ->
+        AnalyticsEngine.compute(cams, evts, logs)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VmsAnalyticsSummary())
+
+    private val _networkSnapshot = MutableStateFlow(NetworkAnalyzer.captureSnapshot(appContext))
+    val networkSnapshot: StateFlow<NetworkSnapshot> = _networkSnapshot.asStateFlow()
+
+    private val _storageStats = MutableStateFlow(LocalRecordingManager.getStorageStats(appContext))
+    val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
+
+    private val _isLocked = MutableStateFlow(false)
+    val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+    private var lastBackgroundAtMs = 0L
+    private var pinInitialized = false
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    // Live view state
+    private val _gridMode = MutableStateFlow(GridMode.QUAD)
+    val gridMode: StateFlow<GridMode> = _gridMode.asStateFlow()
+    private val _streamQuality = MutableStateFlow(StreamQuality.AUTO)
+    val streamQuality: StateFlow<StreamQuality> = _streamQuality.asStateFlow()
+    private val _orderedCameraIds = MutableStateFlow<List<Long>>(emptyList())
+    val orderedCameraIds: StateFlow<List<Long>> = _orderedCameraIds.asStateFlow()
+    private val _rotationSeconds = MutableStateFlow(0)
+    val rotationSeconds: StateFlow<Int> = _rotationSeconds.asStateFlow()
+    private val _rotationPage = MutableStateFlow(0)
+    val rotationPage: StateFlow<Int> = _rotationPage.asStateFlow()
+    private val _isFullscreen = MutableStateFlow(false)
+    val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
+    private val _isCompareMode = MutableStateFlow(false)
+    val isCompareMode: StateFlow<Boolean> = _isCompareMode.asStateFlow()
+    private val _privacyMaskPreview = MutableStateFlow(false)
+    val privacyMaskPreview: StateFlow<Boolean> = _privacyMaskPreview.asStateFlow()
+    private val _isRecordingCameraId = MutableStateFlow<Long?>(null)
+    val isRecordingCameraId: StateFlow<Long?> = _isRecordingCameraId.asStateFlow()
+
+    // Discovery / Network probe states
+    private val _isScanningOnvif = MutableStateFlow(false)
+    val isScanningOnvif: StateFlow<Boolean> = _isScanningOnvif.asStateFlow()
+    private val _onvifDevices = MutableStateFlow<List<DiscoveredOnvifDevice>>(emptyList())
+    val onvifDevices: StateFlow<List<DiscoveredOnvifDevice>> = _onvifDevices.asStateFlow()
+
+    private val _isScanningLan = MutableStateFlow(false)
+    val isScanningLan: StateFlow<Boolean> = _isScanningLan.asStateFlow()
+    private val _lanScanProgress = MutableStateFlow(0f)
+    val lanScanProgress: StateFlow<Float> = _lanScanProgress.asStateFlow()
+    private val _lanHosts = MutableStateFlow<List<DiscoveredLanHost>>(emptyList())
+    val lanHosts: StateFlow<List<DiscoveredLanHost>> = _lanHosts.asStateFlow()
+
+    private val _probeInProgress = MutableStateFlow(false)
+    val probeInProgress: StateFlow<Boolean> = _probeInProgress.asStateFlow()
+    private val _lastProbeMetrics = MutableStateFlow<ProbeMetrics?>(null)
+    val lastProbeMetrics: StateFlow<ProbeMetrics?> = _lastProbeMetrics.asStateFlow()
+
+    // PTZ state
+    private val _selectedPtzCameraId = MutableStateFlow<Long?>(null)
+    val selectedPtzCameraId: StateFlow<Long?> = _selectedPtzCameraId.asStateFlow()
+    private val _ptzStatus = MutableStateFlow(PtzStatusReport())
+    val ptzStatus: StateFlow<PtzStatusReport> = _ptzStatus.asStateFlow()
+    private val _ptzFeedback = MutableStateFlow<String?>(null)
+    val ptzFeedback: StateFlow<String?> = _ptzFeedback.asStateFlow()
+    private val _ptzSpeed = MutableStateFlow(0.5f)
+    val ptzSpeed: StateFlow<Float> = _ptzSpeed.asStateFlow()
+    private var patrolJob: Job? = null
+    private val _isPatrolling = MutableStateFlow(false)
+    val isPatrolling: StateFlow<Boolean> = _isPatrolling.asStateFlow()
+
+    // Watchdog / storage alert cooldown
+    private var lastLowStorageAlertAt = 0L
+    private var watchdogJob: Job? = null
+    private var rotationJob: Job? = null
+
+    init {
+        VmsNotificationHelper.ensureChannel(appContext)
+        viewModelScope.launch {
+            settings.collect { s ->
+                if (!pinInitialized && s.pinEnabled) {
+                    _isLocked.value = true
+                    pinInitialized = true
+                }
+            }
+        }
+        viewModelScope.launch {
+            cameras.collect { list ->
+                val currentOrder = _orderedCameraIds.value
+                val valid = currentOrder.filter { id -> list.any { it.id == id } }
+                val missing = list.map { it.id }.filter { it !in valid }
+                _orderedCameraIds.value = valid + missing
+                if (_selectedPtzCameraId.value == null && list.isNotEmpty()) {
+                    _selectedPtzCameraId.value = list.firstOrNull { it.supportsPtz }?.id ?: list.first().id
+                }
+            }
+        }
+        startWatchdogLoop()
+    }
+
+    fun showMessage(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun clearMessage() {
+        _statusBanner.value = null
+    }
+
+    fun onAppPaused() {
+        lastBackgroundAtMs = System.currentTimeMillis()
+    }
+
+    fun onAppResumed() {
+        refreshSystemStats()
+        val s = settings.value
+        if (s.pinEnabled && lastBackgroundAtMs > 0L) {
+            val elapsedSec = (System.currentTimeMillis() - lastBackgroundAtMs) / 1000L
+            if (elapsedSec >= s.autoLockSeconds) {
+                _isLocked.value = true
+            }
+        }
+    }
+
+    fun unlockWithPin(pin: String): Boolean {
+        val s = settings.value
+        val ok = PinCrypto.verifyPin(pin, s.pinHashB64, s.pinSaltB64)
+        if (ok) {
+            _isLocked.value = false
+        }
+        return ok
+    }
+
+    fun lockNow() {
+        if (settings.value.pinEnabled) _isLocked.value = true
+    }
+
+    fun refreshSystemStats() {
+        _networkSnapshot.value = NetworkAnalyzer.captureSnapshot(appContext)
+        _storageStats.value = LocalRecordingManager.getStorageStats(appContext)
+    }
+
+    fun bandwidthRecommendation(): BandwidthManager.Recommendation {
+        val activeBitrates = cameras.value.filter { it.status == CameraStatus.ONLINE }.map { it.lastBitrateKbps }
+        return BandwidthManager.evaluate(
+            activeBitratesKbps = activeBitrates,
+            availableDownKbps = _networkSnapshot.value.downstreamKbps,
+            lowBandwidthEnabled = settings.value.lowBandwidthMode
+        )
+    }
+
+    // Live view controls
+    fun setGridMode(mode: GridMode) {
+        _gridMode.value = mode
+        _rotationPage.value = 0
+        if (mode != GridMode.QUAD) _isCompareMode.value = false
+    }
+
+    fun setStreamQuality(quality: StreamQuality) {
+        _streamQuality.value = quality
+    }
+
+    fun setFullscreen(enabled: Boolean) {
+        _isFullscreen.value = enabled
+    }
+
+    fun toggleCompareMode() {
+        _isCompareMode.value = !_isCompareMode.value
+    }
+
+    fun togglePrivacyMaskPreview() {
+        _privacyMaskPreview.value = !_privacyMaskPreview.value
+    }
+
+    fun applySmartLayout() {
+        val sorted = SmartLayoutEngine.arrangeSmart(cameras.value)
+        _orderedCameraIds.value = sorted.map { it.id }
+        _rotationPage.value = 0
+        showMessage("Đã sắp xếp thông minh ${sorted.size} camera theo trạng thái và khu vực.")
+    }
+
+    fun swapCameraSlots(fromIndex: Int, toIndex: Int) {
+        _orderedCameraIds.value = SmartLayoutEngine.swapSlots(_orderedCameraIds.value, fromIndex, toIndex)
+    }
+
+    fun applySavedLayout(layout: LayoutEntity) {
+        val mode = GridMode.entries.firstOrNull { it.slots == layout.gridSlots } ?: GridMode.QUAD
+        _gridMode.value = mode
+        val ids = layout.cameraIdsCsv.split(",").mapNotNull { it.trim().toLongOrNull() }
+        val existing = cameras.value.map { it.id }.toSet()
+        val ordered = ids.filter { it in existing } + cameras.value.map { it.id }.filter { it !in ids }
+        _orderedCameraIds.value = ordered
+        setRotationSchedule(layout.rotationSeconds)
+        showMessage("Đã áp dụng bố cục: ${layout.name}")
+    }
+
+    fun saveCurrentLayout(name: String) {
+        viewModelScope.launch {
+            repository.saveLayout(
+                name = name,
+                gridSlots = _gridMode.value.slots,
+                cameraIds = _orderedCameraIds.value,
+                rotationSeconds = _rotationSeconds.value
+            )
+            showMessage("Đã lưu bố cục yêu thích.")
+        }
+    }
+
+    fun deleteLayout(id: Long) {
+        viewModelScope.launch { repository.deleteLayout(id) }
+    }
+
+    fun setRotationSchedule(seconds: Int) {
+        _rotationSeconds.value = seconds
+        rotationJob?.cancel()
+        if (seconds > 0) {
+            rotationJob = viewModelScope.launch {
+                while (isActive) {
+                    delay(seconds * 1000L)
+                    val total = cameras.value.size
+                    val perPage = _gridMode.value.slots
+                    val pages = ((total + perPage - 1) / perPage).coerceAtLeast(1)
+                    if (pages > 1) {
+                        _rotationPage.value = (_rotationPage.value + 1) % pages
+                    }
+                }
+            }
+        } else {
+            _rotationPage.value = 0
+        }
+    }
+
+    // Camera CRUD & probes
+    fun saveCamera(device: CameraDevice, onResult: (Result<Long>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = repository.saveCamera(device)
+            res.onSuccess { id ->
+                showMessage("Đã lưu camera ${device.name}.")
+                checkCameraNow(id)
+            }.onFailure { err ->
+                showMessage(err.message ?: "Không thể lưu camera.")
+            }
+            onResult(res)
+        }
+    }
+
+    fun deleteCamera(camera: CameraDevice) {
+        viewModelScope.launch {
+            repository.deleteCamera(camera)
+            showMessage("Đã xóa ${camera.name}.")
+        }
+    }
+
+    suspend fun getDecryptedCamera(id: Long): CameraDevice? = repository.getCameraDecrypted(id)
+
+    suspend fun probeRtspDraft(
+        url: String,
+        username: String,
+        password: String
+    ): RtspProbeResult {
+        val authUrl = UrlValidator.buildAuthenticatedRtspUrl(url, username, password)
+        return RtspProbeClient.probe(authUrl)
+    }
+
+    suspend fun inspectOnvifDraft(
+        serviceUrl: String,
+        username: String,
+        password: String,
+        certPin: String?
+    ): OnvifInspectionResult {
+        return OnvifSoapClient.inspectCamera(serviceUrl, username, password, certPin)
+    }
+
+    fun checkCameraNow(cameraId: Long) {
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(cameraId) ?: return@launch
+            val prevStatus = cam.status
+            repository.updateCameraTelemetry(
+                id = cam.id,
+                cameraName = cam.name,
+                status = CameraStatus.CONNECTING,
+                latencyMs = cam.lastLatencyMs,
+                packetLossPct = cam.packetLossPct,
+                bitrateKbps = cam.lastBitrateKbps,
+                fps = cam.lastFps,
+                resolution = cam.resolution,
+                reconnectAttempts = cam.reconnectAttempts,
+                error = "",
+                recordLog = false
+            )
+            val streamUrl = cam.effectiveStreamUrl(_streamQuality.value, settings.value.lowBandwidthMode)
+            val authUrl = UrlValidator.buildAuthenticatedRtspUrl(streamUrl, cam.username, cam.passwordPlain)
+            val rtspRes = RtspProbeClient.probe(authUrl, timeoutMs = 3000)
+            val tcpRes = NetworkProbe.measureHost(cam.host, cam.rtspPort, samples = 3, timeoutMs = 1500)
+
+            val isOnline = rtspRes.reachable || tcpRes.reachable
+            val newStatus = if (isOnline) CameraStatus.ONLINE else CameraStatus.OFFLINE
+            val latency = when {
+                rtspRes.latencyMs > 0 -> rtspRes.latencyMs
+                tcpRes.avgLatencyMs > 0 -> tcpRes.avgLatencyMs
+                else -> -1
+            }
+            val attempts = if (isOnline) 0 else cam.reconnectAttempts + 1
+            val errorText = if (isOnline) rtspRes.error else (rtspRes.error.ifBlank { tcpRes.error })
+
+            repository.updateCameraTelemetry(
+                id = cam.id,
+                cameraName = cam.name,
+                status = newStatus,
+                latencyMs = latency,
+                packetLossPct = tcpRes.packetLossPct,
+                bitrateKbps = cam.lastBitrateKbps,
+                fps = cam.lastFps,
+                resolution = cam.resolution,
+                reconnectAttempts = attempts,
+                error = errorText,
+                recordLog = true
+            )
+
+            if (prevStatus == CameraStatus.ONLINE && newStatus == CameraStatus.OFFLINE) {
+                raiseAlert(
+                    cameraId = cam.id,
+                    cameraName = cam.name,
+                    type = "DISCONNECT",
+                    severity = AlertSeverity.CRITICAL,
+                    title = "Mất kết nối camera",
+                    message = "${cam.name} (${cam.host}:${cam.rtspPort}) không phản hồi: $errorText"
+                )
+            } else if (prevStatus == CameraStatus.OFFLINE && newStatus == CameraStatus.ONLINE) {
+                repository.logEvent(
+                    cameraId = cam.id,
+                    cameraName = cam.name,
+                    type = "RECONNECTED",
+                    severity = AlertSeverity.INFO,
+                    title = "Đã khôi phục kết nối",
+                    message = "${cam.name} trực tuyến trở lại (${latency} ms)."
+                )
+            } else if (isOnline && (latency > 350 || tcpRes.packetLossPct >= 20f)) {
+                raiseAlert(
+                    cameraId = cam.id,
+                    cameraName = cam.name,
+                    type = "WEAK_NETWORK",
+                    severity = AlertSeverity.WARNING,
+                    title = "Mạng yếu tới camera",
+                    message = "${cam.name}: độ trễ ${latency} ms, mất gói ${tcpRes.packetLossPct.toInt()}%."
+                )
+            }
+        }
+    }
+
+    fun reportLiveStreamTelemetry(
+        cameraId: Long,
+        cameraName: String,
+        isPlaying: Boolean,
+        fps: Float,
+        bitrateKbps: Int,
+        resolution: String,
+        error: String
+    ) {
+        viewModelScope.launch {
+            val existing = cameras.value.firstOrNull { it.id == cameraId } ?: return@launch
+            val status = when {
+                isPlaying -> CameraStatus.ONLINE
+                error.isNotBlank() -> CameraStatus.OFFLINE
+                else -> CameraStatus.CONNECTING
+            }
+            repository.updateCameraTelemetry(
+                id = cameraId,
+                cameraName = cameraName,
+                status = status,
+                latencyMs = existing.lastLatencyMs,
+                packetLossPct = existing.packetLossPct,
+                bitrateKbps = bitrateKbps,
+                fps = fps,
+                resolution = resolution,
+                reconnectAttempts = if (isPlaying) 0 else existing.reconnectAttempts,
+                error = error,
+                recordLog = error.isNotBlank()
+            )
+            if (error.isNotBlank()) {
+                raiseAlert(
+                    cameraId = cameraId,
+                    cameraName = cameraName,
+                    type = "STREAM_LOST",
+                    severity = AlertSeverity.WARNING,
+                    title = "Lỗi luồng hình RTSP",
+                    message = "$cameraName: $error"
+                )
+            }
+        }
+    }
+
+    fun reportStreamAnomaly(cameraId: Long, cameraName: String, kind: String, detail: String) {
+        viewModelScope.launch {
+            raiseAlert(
+                cameraId = cameraId,
+                cameraName = cameraName,
+                type = kind,
+                severity = AlertSeverity.WARNING,
+                title = if (kind == "DEAD_STREAM") "Phát hiện luồng hình đứng" else "Phát hiện đóng băng hình",
+                message = "$cameraName: $detail"
+            )
+        }
+    }
+
+    // Discovery & Network tools
+    fun runOnvifDiscovery() {
+        if (_isScanningOnvif.value) return
+        viewModelScope.launch {
+            _isScanningOnvif.value = true
+            _onvifDevices.value = emptyList()
+            val found = OnvifDiscoveryClient.discover(appContext, timeoutMs = 4_000)
+            _onvifDevices.value = found
+            _isScanningOnvif.value = false
+            showMessage(
+                if (found.isEmpty()) "Không tìm thấy thiết bị ONVIF qua multicast trên mạng hiện tại."
+                else "Phát hiện ${found.size} thiết bị ONVIF."
+            )
+        }
+    }
+
+    fun runLanSubnetScan(customPrefix: String? = null) {
+        if (_isScanningLan.value) return
+        viewModelScope.launch {
+            val snap = NetworkAnalyzer.captureSnapshot(appContext)
+            _networkSnapshot.value = snap
+            val prefix = customPrefix?.trim()?.takeIf { it.isNotBlank() } ?: snap.subnetPrefix
+            _isScanningLan.value = true
+            _lanScanProgress.value = 0f
+            _lanHosts.value = emptyList()
+            val hosts = NetworkProbe.scanLanSubnet(prefix) { p ->
+                _lanScanProgress.value = p
+            }
+            _lanHosts.value = hosts
+            _isScanningLan.value = false
+            showMessage(
+                if (hosts.isEmpty()) "Không phát hiện cổng camera mở trên dải $prefix.0/24."
+                else "Quét LAN hoàn tất: ${hosts.size} địa chỉ có cổng RTSP/ONVIF mở."
+            )
+        }
+    }
+
+    fun addDiscoveredOnvif(device: DiscoveredOnvifDevice) {
+        val defaultMain = "rtsp://${device.host}:554/stream1"
+        val cam = CameraDevice(
+            name = device.displayModel.ifBlank { "ONVIF ${device.host}" },
+            host = device.host,
+            rtspPort = 554,
+            onvifPort = device.port,
+            useTls = device.xAddr.startsWith("https://", ignoreCase = true),
+            connectionType = ConnectionType.ONVIF,
+            mainStreamUrl = defaultMain,
+            onvifServiceUrl = device.xAddr,
+            supportsOnvif = true
+        )
+        saveCamera(cam)
+    }
+
+    fun addDiscoveredLanHost(host: DiscoveredLanHost) {
+        val rtspPort = host.likelyRtspPort
+        val cam = CameraDevice(
+            name = "IP Camera ${host.ip}",
+            host = host.ip,
+            rtspPort = rtspPort,
+            onvifPort = host.likelyOnvifPort,
+            connectionType = if (host.openPorts.contains(8899)) ConnectionType.ONVIF else ConnectionType.IP,
+            mainStreamUrl = "rtsp://${host.ip}:$rtspPort/stream1",
+            onvifServiceUrl = if (host.openPorts.contains(8899) || host.openPorts.contains(80)) {
+                "http://${host.ip}:${host.likelyOnvifPort}/onvif/device_service"
+            } else "",
+            supportsOnvif = host.openPorts.contains(8899)
+        )
+        saveCamera(cam)
+    }
+
+    fun runNetworkProbe(host: String, port: Int) {
+        viewModelScope.launch {
+            _probeInProgress.value = true
+            _lastProbeMetrics.value = NetworkProbe.measureHost(host, port, samples = 4)
+            _probeInProgress.value = false
+        }
+    }
+
+    // Recording & Snapshots
+    fun captureSnapshot(camera: CameraDevice, bitmap: Bitmap?) {
+        viewModelScope.launch {
+            val res = LocalRecordingManager.captureSnapshot(appContext, camera.name, bitmap)
+            res.onSuccess { saved ->
+                repository.saveRecording(
+                    RecordingEntity(
+                        cameraId = camera.id,
+                        cameraName = camera.name,
+                        type = "SNAPSHOT",
+                        filePath = saved.file.absolutePath,
+                        mimeType = saved.mimeType,
+                        durationMs = 0L,
+                        sizeBytes = saved.sizeBytes,
+                        resolution = saved.resolution
+                    )
+                )
+                repository.logEvent(
+                    cameraId = camera.id,
+                    cameraName = camera.name,
+                    type = "SNAPSHOT",
+                    severity = AlertSeverity.INFO,
+                    title = "Đã chụp ảnh màn hình",
+                    message = "${camera.name} • ${saved.resolution} (${LocalRecordingManager.formatBytes(saved.sizeBytes)})"
+                )
+                refreshSystemStats()
+                showMessage("Đã lưu ảnh: ${saved.file.name}")
+            }.onFailure { err ->
+                showMessage(err.message ?: "Không thể chụp ảnh màn hình.")
+            }
+        }
+    }
+
+    fun toggleRecording(camera: CameraDevice, textureViewProvider: () -> TextureView?) {
+        if (recorder.isRecording) {
+            recorder.stop()
+            _isRecordingCameraId.value = null
+            return
+        }
+        recorder.start(
+            cameraName = camera.name,
+            textureViewProvider = textureViewProvider,
+            onStarted = {
+                _isRecordingCameraId.value = camera.id
+                showMessage("Đang ghi hình ${camera.name}...")
+            },
+            onFinished = { result ->
+                _isRecordingCameraId.value = null
+                result.onSuccess { saved ->
+                    viewModelScope.launch {
+                        repository.saveRecording(
+                            RecordingEntity(
+                                cameraId = camera.id,
+                                cameraName = camera.name,
+                                type = "VIDEO",
+                                filePath = saved.file.absolutePath,
+                                mimeType = saved.mimeType,
+                                durationMs = saved.durationMs,
+                                sizeBytes = saved.sizeBytes,
+                                resolution = saved.resolution
+                            )
+                        )
+                        repository.logEvent(
+                            cameraId = camera.id,
+                            cameraName = camera.name,
+                            type = "RECORDING",
+                            severity = AlertSeverity.INFO,
+                            title = "Đã lưu video ghi hình",
+                            message = "${camera.name} • ${saved.durationMs / 1000}s (${LocalRecordingManager.formatBytes(saved.sizeBytes)})"
+                        )
+                        refreshSystemStats()
+                        showMessage("Đã lưu video: ${saved.file.name}")
+                    }
+                }.onFailure { err ->
+                    showMessage(err.message ?: "Không thể ghi hình video.")
+                }
+            }
+        )
+    }
+
+    fun deleteRecording(recording: RecordingEntity) {
+        viewModelScope.launch {
+            runCatching { File(recording.filePath).delete() }
+            repository.deleteRecording(recording)
+            refreshSystemStats()
+            showMessage("Đã xóa tệp ghi hình.")
+        }
+    }
+
+    fun shareRecording(recording: RecordingEntity) {
+        LocalRecordingManager.shareFile(appContext, File(recording.filePath), recording.mimeType)
+    }
+
+    fun clearOldRecordings(olderThanDays: Int) {
+        viewModelScope.launch {
+            val cutoff = System.currentTimeMillis() - olderThanDays * 24L * 3600L * 1000L
+            var removed = 0
+            recordings.value.filter { it.timestamp < cutoff }.forEach { rec ->
+                runCatching { File(rec.filePath).delete() }
+                repository.deleteRecording(rec)
+                removed++
+            }
+            refreshSystemStats()
+            showMessage("Đã dọn $removed tệp cũ hơn $olderThanDays ngày.")
+        }
+    }
+
+    // PTZ Controls
+    fun selectPtzCamera(id: Long) {
+        _selectedPtzCameraId.value = id
+        _ptzFeedback.value = null
+        stopPatrol()
+    }
+
+    fun setPtzSpeed(speed: Float) {
+        _ptzSpeed.value = speed.coerceIn(0.1f, 1.0f)
+    }
+
+    fun observePresets(cameraId: Long) = repository.observePresetsForCamera(cameraId)
+
+    fun ptzMove(pan: Float, tilt: Float, zoom: Float) {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isBlank()) {
+                _ptzFeedback.value = "Camera này chưa cấu hình dịch vụ ONVIF PTZ."
+                return@launch
+            }
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            val spd = _ptzSpeed.value
+            val res = OnvifPtzClient.continuousMove(
+                ptzServiceUrl = cam.ptzServiceUrl,
+                profileToken = token,
+                username = cam.username,
+                password = cam.passwordPlain,
+                pan = pan * spd,
+                tilt = tilt * spd,
+                zoom = zoom * spd,
+                certPinSha256 = cam.certPinSha256
+            )
+            res.onSuccess {
+                _ptzFeedback.value = "Đã gửi lệnh di chuyển PTZ (${(spd * 100).toInt()}%)."
+            }.onFailure { err ->
+                _ptzFeedback.value = err.message ?: "Lỗi PTZ."
+            }
+        }
+    }
+
+    fun ptzStop() {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isBlank()) return@launch
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            OnvifPtzClient.stop(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+                .onSuccess { _ptzFeedback.value = "Đã dừng PTZ." }
+                .onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun ptzHome(saveAsHome: Boolean = false) {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isBlank()) {
+                _ptzFeedback.value = "Camera chưa hỗ trợ ONVIF PTZ."
+                return@launch
+            }
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            val res = if (saveAsHome) {
+                OnvifPtzClient.setHome(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+            } else {
+                OnvifPtzClient.gotoHome(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+            }
+            res.onSuccess {
+                _ptzFeedback.value = if (saveAsHome) "Đã lưu vị trí Home." else "Đang quay về vị trí Home."
+            }.onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun ptzSavePreset(name: String) {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isBlank()) {
+                _ptzFeedback.value = "Camera chưa có PTZ URL."
+                return@launch
+            }
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            OnvifPtzClient.setPreset(cam.ptzServiceUrl, token, name, cam.username, cam.passwordPlain, cam.certPinSha256)
+                .onSuccess { presetToken ->
+                    repository.savePreset(cam.id, presetToken, name)
+                    _ptzFeedback.value = "Đã lưu Preset: $name"
+                }
+                .onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun ptzGotoPreset(preset: PtzPresetEntity) {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isBlank()) return@launch
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            OnvifPtzClient.gotoPreset(cam.ptzServiceUrl, token, preset.token, cam.username, cam.passwordPlain, cam.certPinSha256)
+                .onSuccess { _ptzFeedback.value = "Đang di chuyển tới Preset: ${preset.name}" }
+                .onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun ptzDeletePreset(preset: PtzPresetEntity) {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isNotBlank()) {
+                val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+                OnvifPtzClient.removePreset(cam.ptzServiceUrl, token, preset.token, cam.username, cam.passwordPlain, cam.certPinSha256)
+            }
+            repository.deletePreset(cam.id, preset.token)
+            _ptzFeedback.value = "Đã xóa Preset ${preset.name}."
+        }
+    }
+
+    fun ptzRefreshStatus() {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.ptzServiceUrl.isBlank()) {
+                _ptzStatus.value = PtzStatusReport(moveStatus = "Không hỗ trợ PTZ")
+                return@launch
+            }
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            OnvifPtzClient.getStatus(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+                .onSuccess { _ptzStatus.value = it }
+                .onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun ptzFocus(speed: Float) {
+        val camId = _selectedPtzCameraId.value ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.onvifServiceUrl.isBlank()) {
+                _ptzFeedback.value = "Lấy nét yêu cầu dịch vụ ONVIF Imaging tương thích."
+                return@launch
+            }
+            val imagingUrl = cam.onvifServiceUrl.replace("device_service", "imaging_service")
+            val token = cam.mainProfileToken.ifBlank { "VideoSource_1" }
+            OnvifPtzClient.moveFocus(imagingUrl, token, speed, cam.username, cam.passwordPlain, cam.certPinSha256)
+                .onSuccess { _ptzFeedback.value = if (speed > 0) "Lấy nét xa (Far)" else "Lấy nét gần (Near)" }
+                .onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun startPatrol(presets: List<PtzPresetEntity>, intervalSeconds: Int = 6) {
+        if (presets.size < 2) {
+            _ptzFeedback.value = "Cần tối thiểu 2 Preset để chạy Patrol/Tour."
+            return
+        }
+        stopPatrol()
+        _isPatrolling.value = true
+        patrolJob = viewModelScope.launch {
+            var idx = 0
+            while (isActive && _isPatrolling.value) {
+                ptzGotoPreset(presets[idx % presets.size])
+                idx++
+                delay(intervalSeconds * 1000L)
+            }
+        }
+    }
+
+    fun stopPatrol() {
+        _isPatrolling.value = false
+        patrolJob?.cancel()
+        patrolJob = null
+    }
+
+    // Events
+    fun acknowledgeEvent(id: Long) {
+        viewModelScope.launch { repository.acknowledgeEvent(id) }
+    }
+
+    fun acknowledgeAllEvents() {
+        viewModelScope.launch { repository.acknowledgeAllEvents() }
+    }
+
+    fun clearAllEvents() {
+        viewModelScope.launch { repository.clearEvents() }
+    }
+
+    // Settings & Security
+    fun enablePin(newPin: String) {
+        viewModelScope.launch {
+            val hashed = PinCrypto.hashPin(newPin)
+            prefs.setPin(true, hashed.hashB64, hashed.saltB64)
+            showMessage("Đã bật khóa ứng dụng bằng mã PIN.")
+        }
+    }
+
+    fun disablePin() {
+        viewModelScope.launch {
+            prefs.clearPin()
+            _isLocked.value = false
+            showMessage("Đã tắt khóa mã PIN.")
+        }
+    }
+
+    fun updateAutoLock(seconds: Int) = viewModelScope.launch { prefs.updateAutoLock(seconds) }
+    fun updateLowBandwidth(enabled: Boolean) = viewModelScope.launch { prefs.updateLowBandwidth(enabled) }
+    fun updateAutoQuality(enabled: Boolean) = viewModelScope.launch { prefs.updateAutoQuality(enabled) }
+    fun updateNotifications(enabled: Boolean) = viewModelScope.launch { prefs.updateNotifications(enabled) }
+    fun updateWatchdogInterval(sec: Int) = viewModelScope.launch { prefs.updateWatchdogInterval(sec) }
+    fun updateStorageWarnMb(mb: Int) = viewModelScope.launch { prefs.updateStorageWarnThresholdMb(mb) }
+    fun updateExternalConsent(allowed: Boolean) = viewModelScope.launch { prefs.updateExternalConsent(allowed) }
+    fun updatePreferTcpRtsp(preferTcp: Boolean) = viewModelScope.launch { prefs.updatePreferTcpRtsp(preferTcp) }
+
+    suspend fun exportBackupJson(): String = repository.exportCamerasJson()
+
+    fun importBackupJson(json: String) {
+        viewModelScope.launch {
+            repository.importCamerasJson(json)
+                .onSuccess { count -> showMessage("Đã nhập $count camera từ tệp sao lưu.") }
+                .onFailure { err -> showMessage("Lỗi nhập JSON: ${err.message}") }
+        }
+    }
+
+    private suspend fun raiseAlert(
+        cameraId: Long?,
+        cameraName: String,
+        type: String,
+        severity: AlertSeverity,
+        title: String,
+        message: String
+    ) {
+        repository.logEvent(cameraId, cameraName, type, severity, title, message)
+        if (settings.value.notificationsEnabled) {
+            VmsNotificationHelper.postAlert(
+                appContext,
+                id = ((cameraId ?: 9000L) * 31 + type.hashCode()).toInt(),
+                title = title,
+                message = message
+            )
+        }
+    }
+
+    private fun startWatchdogLoop() {
+        watchdogJob?.cancel()
+        watchdogJob = viewModelScope.launch {
+            delay(4_000L)
+            while (isActive) {
+                refreshSystemStats()
+                val s = settings.value
+                val freeMb = _storageStats.value.freeMb
+                val now = System.currentTimeMillis()
+                if (freeMb in 1 until s.storageWarnThresholdMb &&
+                    now - lastLowStorageAlertAt > 15 * 60 * 1000L
+                ) {
+                    lastLowStorageAlertAt = now
+                    raiseAlert(
+                        cameraId = null,
+                        cameraName = "Bộ nhớ",
+                        type = "LOW_STORAGE",
+                        severity = AlertSeverity.WARNING,
+                        title = "Dung lượng lưu trữ thấp",
+                        message = "Chỉ còn $freeMb MB trống (ngưỡng cảnh báo ${s.storageWarnThresholdMb} MB)."
+                    )
+                }
+                val list = repository.getAllCamerasOnce()
+                list.filter { it.autoReconnect }.take(12).forEach { cam ->
+                    checkCameraNow(cam.id)
+                }
+                delay(s.watchdogIntervalSeconds.coerceIn(10, 300) * 1000L)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        recorder.stop()
+        watchdogJob?.cancel()
+        rotationJob?.cancel()
+        patrolJob?.cancel()
+    }
+}

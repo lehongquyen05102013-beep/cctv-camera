@@ -1,0 +1,6 @@
+{
+  "name": "CCTV Camera",
+  "description": "Professional Video Management System (VMS) for IP, RTSP, and ONVIF camera monitoring, PTZ control, analytics, and local recording.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
