@@ -9,6 +9,13 @@ on:
 permissions:
   contents: read
 
+env:
+  CI: "true"
+  DEBIAN_FRONTEND: noninteractive
+  TERM: dumb
+  ANDROID_PLATFORM_API: "35"
+  ANDROID_BUILD_TOOLS: "35.0.0"
+
 jobs:
   build-release:
     name: Build & Sign Release APK
@@ -19,13 +26,136 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
+        id: setup-java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify JAVA_HOME uses JDK 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+          if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+            echo "::error::JAVA_HOME is missing or does not point to a valid JDK installation."
+            exit 1
+          fi
+          JAVA_VERSION_LINE="$("$JAVA_HOME/bin/java" -version 2>&1 | head -n 1)"
+          echo "Detected JDK: $JAVA_VERSION_LINE"
+          if ! echo "$JAVA_VERSION_LINE" | grep -qE '"17(\.[0-9._+-]*)?"'; then
+            echo "::error::Expected JDK 17 in JAVA_HOME, found: $JAVA_VERSION_LINE"
+            exit 1
+          fi
+          "$JAVA_HOME/bin/javac" -version
+
+      - name: Install Android SDK Command-line Tools & Packages (Non-Interactive)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          # 1. Ensure Android SDK Command-line Tools are installed at cmdline-tools/latest
+          if [ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Downloading Android SDK Command-line Tools..."
+            CLT_URL="$(curl -fsSL https://developer.android.com/studio | grep -oE 'https://dl\.google\.com/android/repository/commandlinetools-linux-[0-9]+_latest\.zip' | head -n 1)"
+            if [ -z "$CLT_URL" ]; then
+              echo "::error::Could not resolve Android Command-line Tools download URL from developer.android.com."
+              exit 1
+            fi
+            echo "Resolved URL: $CLT_URL"
+            TMP_ZIP="$RUNNER_TEMP/cmdline-tools.zip"
+            TMP_EXTRACT="$RUNNER_TEMP/cmdline-tools-extract"
+            rm -rf "$TMP_ZIP" "$TMP_EXTRACT"
+            curl -fSL "$CLT_URL" -o "$TMP_ZIP"
+            unzip -q "$TMP_ZIP" -d "$TMP_EXTRACT"
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv "$TMP_EXTRACT/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$TMP_ZIP" "$TMP_EXTRACT"
+          fi
+
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found at $SDKMANAGER"
+            exit 1
+          fi
+
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "sdkmanager version: $("$SDKMANAGER" --sdk_root="$SDK_ROOT" --version)"
+
+          # 2. Accept all required SDK licenses non-interactively without swallowing sdkmanager errors
+          # Note: `yes` exits with SIGPIPE (141) once sdkmanager finishes reading stdin, so we strictly
+          # evaluate PIPESTATUS[1] (sdkmanager's own exit code) rather than masking failures with `|| true`.
+          set +o pipefail
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          LICENSE_EXIT="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "::error::sdkmanager --licenses failed with exit code $LICENSE_EXIT."
+            exit "$LICENSE_EXIT"
+          fi
+          if [ ! -s "$SDK_ROOT/licenses/android-sdk-license" ]; then
+            echo "::error::Required license file $SDK_ROOT/licenses/android-sdk-license was not created."
+            exit 1
+          fi
+
+          # 3. Install required SDK packages only (NO emulator system images, NO MIPS images)
+          PACKAGES=(
+            "platform-tools"
+            "platforms;android-${ANDROID_PLATFORM_API}"
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+          )
+
+          # Also align with app/build.gradle.kts compileSdk if higher than 35 (e.g. API 37)
+          COMPILE_SDK="$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' || true)"
+          if [ -z "$COMPILE_SDK" ]; then
+            COMPILE_SDK="$(grep -oE 'compileSdk\s*=\s*[0-9]+' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' || true)"
+          fi
+          if [ -n "$COMPILE_SDK" ] && [ "$COMPILE_SDK" != "$ANDROID_PLATFORM_API" ]; then
+            echo "Project app/build.gradle.kts declares compileSdk=$COMPILE_SDK; resolving matching SDK package..."
+            AVAILABLE_LIST="$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list)"
+            MATCH_PLATFORM="$(echo "$AVAILABLE_LIST" | awk '{print $1}' | grep -E "^platforms;android-${COMPILE_SDK}(\.0)?$" | head -n 1 || true)"
+            MATCH_BT="$(echo "$AVAILABLE_LIST" | awk '{print $1}' | grep -E "^build-tools;${COMPILE_SDK}\.0\.0$" | head -n 1 || true)"
+            if [ -z "$MATCH_PLATFORM" ]; then
+              echo "::error::Could not find SDK platform package for compileSdk=$COMPILE_SDK in sdkmanager repository."
+              exit 1
+            fi
+            PACKAGES+=("$MATCH_PLATFORM")
+            if [ -n "$MATCH_BT" ]; then
+              PACKAGES+=("$MATCH_BT")
+            fi
+          fi
+
+          # Guard: never install any system-image or MIPS packages
+          for pkg in "${PACKAGES[@]}"; do
+            if echo "$pkg" | grep -qiE 'system-images|mips'; then
+              echo "::error::Refusing to install prohibited emulator/MIPS package: $pkg"
+              exit 1
+            fi
+          done
+
+          echo "Installing SDK packages: ${PACKAGES[*]}"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${PACKAGES[@]}"
+
+          # Verify platform 35 and build-tools 35.0.0 are actually installed on disk
+          if [ ! -f "$SDK_ROOT/platforms/android-${ANDROID_PLATFORM_API}/android.jar" ]; then
+            echo "::error::Android SDK Platform ${ANDROID_PLATFORM_API} installation check failed (missing android.jar)."
+            exit 1
+          fi
+          if [ ! -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" ]; then
+            echo "::error::Android Build Tools ${ANDROID_BUILD_TOOLS} installation check failed (missing aapt2)."
+            exit 1
+          fi
+
+          echo "Installed platforms:"
+          ls -1 "$SDK_ROOT/platforms"
+          echo "Installed build-tools:"
+          ls -1 "$SDK_ROOT/build-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -37,6 +167,7 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
             echo "Using release signing key from GitHub Secrets."
@@ -49,7 +180,7 @@ jobs:
             echo "::warning::GitHub Secrets (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD) are not set. Generating an ephemeral release key with alias 'upload' via keytool. Configure GitHub Secrets for consistent update signatures."
             GEN_PASS="$(openssl rand -base64 24 | tr -d '\n')"
             echo "::add-mask::$GEN_PASS"
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt -v \
               -keystore "$KEYSTORE_FILE" \
               -storetype PKCS12 \
               -keyalg RSA \
@@ -67,18 +198,21 @@ jobs:
 
       - name: Verify Keystore Alias
         run: |
+          set -euo pipefail
           keytool -list \
             -keystore "$KEYSTORE_PATH" \
             -storepass "$STORE_PASSWORD" \
             -alias upload
 
-      - name: Build Signed Release APK
+      - name: Build Release APK
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew assembleRelease --stacktrace --console=plain
 
       - name: Verify APK Exists and Check Signature
         run: |
+          set -euo pipefail
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::Release APK not found at $APK_PATH"
