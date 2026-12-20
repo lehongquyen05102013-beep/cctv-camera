@@ -87,32 +87,14 @@ jobs:
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           echo "sdkmanager version: $("$SDKMANAGER" --sdk_root="$SDK_ROOT" --version)"
 
-          # Accept required Android SDK licenses non-interactively.
-          # Capture PIPESTATUS[1] so SIGPIPE from `yes` does not cause a false failure,
-          # while any non-zero exit from `sdkmanager` fails the job immediately.
-          set +o pipefail
-          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
-          LICENSE_EXIT="${PIPESTATUS[1]}"
-          set -o pipefail
-          if [ "$LICENSE_EXIT" -ne 0 ]; then
-            echo "::error::sdkmanager --licenses failed with exit code $LICENSE_EXIT."
-            exit "$LICENSE_EXIT"
-          fi
-          if [ ! -s "$SDK_ROOT/licenses/android-sdk-license" ]; then
-            echo "::error::License file $SDK_ROOT/licenses/android-sdk-license is missing or empty."
-            exit 1
-          fi
-
-          # Install ONLY required SDK packages (Platform 35 + Build Tools 35.0.0 + platform-tools).
-          # Never install MIPS system images or any emulator system images.
-          PACKAGES=(
+          # Determine strictly required packages (NO MIPS, NO emulator system images)
+          REQUIRED_PACKAGES=(
             "platform-tools"
             "platforms;android-${ANDROID_PLATFORM_API}"
             "build-tools;${ANDROID_BUILD_TOOLS}"
           )
 
-          # Check if app/build.gradle.kts requires a higher compileSdk (e.g. API 37) and add its
-          # matching platform + build-tools strictly when declared in the project.
+          # Match app/build.gradle.kts compileSdk if different from 35 (e.g. API 37)
           COMPILE_SDK=""
           if grep -qE 'release\([0-9]+\)' app/build.gradle.kts; then
             COMPILE_SDK="$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+')"
@@ -120,30 +102,91 @@ jobs:
             COMPILE_SDK="$(grep -oE 'compileSdk\s*=\s*[0-9]+' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+')"
           fi
 
+          # Check which required packages are actually missing on disk before invoking sdkmanager
+          MISSING_PACKAGES=()
+          if [ ! -x "$SDK_ROOT/platform-tools/adb" ]; then
+            MISSING_PACKAGES+=("platform-tools")
+          fi
+          if [ ! -f "$SDK_ROOT/platforms/android-${ANDROID_PLATFORM_API}/android.jar" ]; then
+            MISSING_PACKAGES+=("platforms;android-${ANDROID_PLATFORM_API}")
+          fi
+          if [ ! -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" ]; then
+            MISSING_PACKAGES+=("build-tools;${ANDROID_BUILD_TOOLS}")
+          fi
+
           if [ -n "$COMPILE_SDK" ] && [ "$COMPILE_SDK" != "$ANDROID_PLATFORM_API" ]; then
-            echo "Detected compileSdk=$COMPILE_SDK in app/build.gradle.kts; resolving matching SDK package..."
-            AVAILABLE_LIST="$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list)"
-            MATCH_PLATFORM="$(echo "$AVAILABLE_LIST" | awk '{print $1}' | grep -E "^platforms;android-${COMPILE_SDK}(\.0)?$" | head -n 1)"
-            if [ -z "$MATCH_PLATFORM" ]; then
-              echo "::error::Matching SDK platform for compileSdk=$COMPILE_SDK was not found in repository."
-              exit 1
+            echo "Detected compileSdk=$COMPILE_SDK in app/build.gradle.kts."
+            HAS_COMPILE_PLATFORM=false
+            if [ -f "$SDK_ROOT/platforms/android-${COMPILE_SDK}/android.jar" ] || \
+               [ -f "$SDK_ROOT/platforms/android-${COMPILE_SDK}.0/android.jar" ]; then
+              HAS_COMPILE_PLATFORM=true
             fi
-            PACKAGES+=("$MATCH_PLATFORM")
-            if echo "$AVAILABLE_LIST" | awk '{print $1}' | grep -qE "^build-tools;${COMPILE_SDK}\.0\.0$"; then
-              PACKAGES+=("build-tools;${COMPILE_SDK}.0.0")
+            HAS_COMPILE_BT=false
+            if [ -x "$SDK_ROOT/build-tools/${COMPILE_SDK}.0.0/aapt2" ]; then
+              HAS_COMPILE_BT=true
+            fi
+
+            if [ "$HAS_COMPILE_PLATFORM" = false ] || [ "$HAS_COMPILE_BT" = false ]; then
+              LIST_FILE="$RUNNER_TEMP/sdk-list.txt"
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$LIST_FILE"
+              PKGS_FILE="$RUNNER_TEMP/sdk-pkgs.txt"
+              awk '{print $1}' "$LIST_FILE" > "$PKGS_FILE"
+              if [ "$HAS_COMPILE_PLATFORM" = false ]; then
+                MATCH_PLATFORM="$(grep -E "^platforms;android-${COMPILE_SDK}(\.0)?$" "$PKGS_FILE" | head -n 1)"
+                if [ -z "$MATCH_PLATFORM" ]; then
+                  echo "::error::Matching SDK platform for compileSdk=$COMPILE_SDK was not found in repository."
+                  exit 1
+                fi
+                MISSING_PACKAGES+=("$MATCH_PLATFORM")
+              fi
+              if [ "$HAS_COMPILE_BT" = false ] && grep -qE "^build-tools;${COMPILE_SDK}\.0\.0$" "$PKGS_FILE"; then
+                MISSING_PACKAGES+=("build-tools;${COMPILE_SDK}.0.0")
+              fi
+              rm -f "$LIST_FILE" "$PKGS_FILE"
             fi
           fi
 
-          # Explicitly block emulator system images and MIPS packages
-          for pkg in "${PACKAGES[@]}"; do
-            if echo "$pkg" | grep -qiE 'system-images|mips|emulator'; then
+          # Explicitly accept required SDK licenses non-interactively ONLY when missing license
+          # file or installing missing packages. Redirect verbose license text (which includes
+          # unused MIPS evaluation terms from Google's repo index) to a log file, and ALWAYS
+          # print the full log and exit non-zero if sdkmanager fails.
+          if [ ! -s "$SDK_ROOT/licenses/android-sdk-license" ] || [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+            LIC_LOG="$RUNNER_TEMP/sdk-licenses.log"
+            echo "Accepting Android SDK licenses non-interactively..."
+            set +o pipefail
+            yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "$LIC_LOG" 2>&1
+            LICENSE_EXIT="${PIPESTATUS[1]}"
+            set -o pipefail
+            if [ "$LICENSE_EXIT" -ne 0 ]; then
+              echo "::error::sdkmanager --licenses failed with exit code $LICENSE_EXIT."
+              cat "$LIC_LOG"
+              exit "$LICENSE_EXIT"
+            fi
+            if [ ! -s "$SDK_ROOT/licenses/android-sdk-license" ]; then
+              echo "::error::License file $SDK_ROOT/licenses/android-sdk-license is missing or empty."
+              cat "$LIC_LOG"
+              exit 1
+            fi
+            echo "Android SDK licenses verified (exit 0)."
+            rm -f "$LIC_LOG"
+          else
+            echo "Required android-sdk-license already accepted."
+          fi
+
+          # Guard: never install any system-images, emulator, or MIPS packages
+          for pkg in "${REQUIRED_PACKAGES[@]}" "${MISSING_PACKAGES[@]}"; do
+            if [[ "$pkg" == *system-images* || "$pkg" == *mips* || "$pkg" == *emulator* ]]; then
               echo "::error::Refusing to install prohibited emulator/MIPS package: $pkg"
               exit 1
             fi
           done
 
-          echo "Installing SDK packages: ${PACKAGES[*]}"
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${PACKAGES[@]}"
+          if [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+            echo "Installing missing SDK packages: ${MISSING_PACKAGES[*]}"
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${MISSING_PACKAGES[@]}"
+          else
+            echo "All required SDK packages are already installed (no emulator/MIPS packages requested)."
+          fi
 
           # Verify installed SDK components on disk
           if [ ! -f "$SDK_ROOT/platforms/android-${ANDROID_PLATFORM_API}/android.jar" ]; then
@@ -154,11 +197,17 @@ jobs:
             echo "::error::Android Build Tools ${ANDROID_BUILD_TOOLS} missing aapt2."
             exit 1
           fi
+          if [ -n "$COMPILE_SDK" ] && [ "$COMPILE_SDK" != "$ANDROID_PLATFORM_API" ]; then
+            if [ ! -f "$SDK_ROOT/platforms/android-${COMPILE_SDK}/android.jar" ] && \
+               [ ! -f "$SDK_ROOT/platforms/android-${COMPILE_SDK}.0/android.jar" ]; then
+              echo "::error::Required compileSdk platform (${COMPILE_SDK}) missing android.jar."
+              exit 1
+            fi
+          fi
 
-          echo "Installed platforms:"
-          ls -1 "$SDK_ROOT/platforms"
-          echo "Installed build-tools:"
-          ls -1 "$SDK_ROOT/build-tools"
+          echo "Verified SDK: platform-${ANDROID_PLATFORM_API}, build-tools/${ANDROID_BUILD_TOOLS}${COMPILE_SDK:+ (compileSdk=$COMPILE_SDK)}"
+          echo "Installed licenses:"
+          ls -1 "$SDK_ROOT/licenses"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
