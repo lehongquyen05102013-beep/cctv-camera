@@ -23,10 +23,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -210,7 +210,10 @@ jobs:
           ls -1 "$SDK_ROOT/licenses"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          validate-wrappers: true
 
       - name: Load Release Keystore from GitHub Secrets
         env:
@@ -233,7 +236,10 @@ jobs:
           fi
 
           KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          if ! printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"; then
+            echo "::error::Failed to decode RELEASE_KEYSTORE_BASE64. Ensure it is valid base64 of your .jks/.keystore file."
+            exit 1
+          fi
           if [ ! -s "$KEYSTORE_FILE" ]; then
             echo "::error::Decoded keystore file is empty."
             exit 1
@@ -241,19 +247,41 @@ jobs:
           chmod 600 "$KEYSTORE_FILE"
 
           # Verify keystore integrity and required 'upload' alias before building
-          keytool -list \
+          KEYTOOL_LOG="$RUNNER_TEMP/keytool-check.log"
+          if ! keytool -list \
             -keystore "$KEYSTORE_FILE" \
             -storepass "$RELEASE_STORE_PASSWORD" \
-            -alias upload > /dev/null
+            -alias upload > "$KEYTOOL_LOG" 2>&1; then
+            echo "::error::Keystore verification failed for alias 'upload'. Check RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and verify the keystore contains alias 'upload'."
+            cat "$KEYTOOL_LOG"
+            rm -f "$KEYTOOL_LOG"
+            exit 1
+          fi
+          rm -f "$KEYTOOL_LOG"
 
-          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=$RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          DELIM="EOF_$(openssl rand -hex 12)"
+          {
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "STORE_PASSWORD<<$DELIM"
+            echo "$RELEASE_STORE_PASSWORD"
+            echo "$DELIM"
+            echo "KEY_PASSWORD<<$DELIM"
+            echo "$RELEASE_KEY_PASSWORD"
+            echo "$DELIM"
+          } >> "$GITHUB_ENV"
           echo "Release keystore loaded and verified (alias: upload)."
 
       - name: Build Signed Release APK
         run: |
           set -euo pipefail
+          if [ ! -f "./gradlew" ]; then
+            echo "::error::Missing ./gradlew at repository root."
+            exit 1
+          fi
+          if [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "::error::Missing gradle/wrapper/gradle-wrapper.jar. Commit the full Gradle wrapper before building."
+            exit 1
+          fi
           chmod +x ./gradlew
           ./gradlew clean assembleRelease --stacktrace --console=plain
 
@@ -278,7 +306,7 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
       - name: Upload Signed Release APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cctv-camera-release-apk
           path: app/build/outputs/apk/release/app-release.apk
