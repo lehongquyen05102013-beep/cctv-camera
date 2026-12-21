@@ -12,6 +12,7 @@ import com.example.camera.CameraDevice
 import com.example.camera.CameraStatus
 import com.example.camera.ConnectionType
 import com.example.camera.GridMode
+import com.example.camera.PtzProtocol
 import com.example.camera.SmartLayoutEngine
 import com.example.camera.StreamQuality
 import com.example.database.ConnectionLogEntity
@@ -36,6 +37,7 @@ import com.example.onvif.OnvifInspectionResult
 import com.example.onvif.OnvifSoapClient
 import com.example.ptz.OnvifPtzClient
 import com.example.ptz.PtzStatusReport
+import com.example.ptz.VapixPtzClient
 import com.example.recording.LiveClipRecorder
 import com.example.recording.LocalRecordingManager
 import com.example.recording.StorageStats
@@ -162,8 +164,13 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     private val _ptzSpeed = MutableStateFlow(0.5f)
     val ptzSpeed: StateFlow<Float> = _ptzSpeed.asStateFlow()
     private var patrolJob: Job? = null
+    private var trackingPulseJob: Job? = null
     private val _isPatrolling = MutableStateFlow(false)
     val isPatrolling: StateFlow<Boolean> = _isPatrolling.asStateFlow()
+    private val _autoTrackingCameraId = MutableStateFlow<Long?>(null)
+    val autoTrackingCameraId: StateFlow<Long?> = _autoTrackingCameraId.asStateFlow()
+    private val _trackingStatusText = MutableStateFlow<String?>(null)
+    val trackingStatusText: StateFlow<String?> = _trackingStatusText.asStateFlow()
 
     // Watchdog / storage alert cooldown
     private var lastLowStorageAlertAt = 0L
@@ -683,7 +690,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // PTZ Controls
+    // PTZ Controls (ONVIF + Axis VAPIX dual-protocol)
     fun selectPtzCamera(id: Long) {
         if (_selectedPtzCameraId.value != id) {
             _selectedPtzCameraId.value = id
@@ -699,6 +706,124 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     fun observePresets(cameraId: Long) = repository.observePresetsForCamera(cameraId)
 
     private fun resolveTargetCameraId(cameraId: Long?): Long? = cameraId ?: _selectedPtzCameraId.value
+
+    private fun vapixUrlFor(cam: CameraDevice): String =
+        VapixPtzClient.buildBaseUrl(cam.host, cam.onvifPort, cam.useTls, cam.vapixBaseUrl)
+
+    private fun resolvePtzProtocol(cam: CameraDevice): PtzProtocol {
+        if (cam.ptzProtocol != PtzProtocol.AUTO) return cam.ptzProtocol
+        val global = runCatching { PtzProtocol.valueOf(settings.value.defaultPtzProtocol) }
+            .getOrDefault(PtzProtocol.AUTO)
+        if (global != PtzProtocol.AUTO) return global
+        return if (cam.vapixBaseUrl.isNotBlank() || cam.manufacturer.contains("axis", ignoreCase = true)) {
+            PtzProtocol.VAPIX
+        } else {
+            PtzProtocol.AUTO
+        }
+    }
+
+    suspend fun probeVapixDraft(
+        baseUrl: String,
+        username: String,
+        password: String,
+        certPin: String?
+    ): Result<String> = VapixPtzClient.probeVapix(baseUrl, username, password, certPin)
+
+    fun refreshCameraVapix(cameraId: Long) {
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(cameraId) ?: return@launch
+            val url = vapixUrlFor(cam)
+            _ptzFeedback.value = "Đang kiểm tra VAPIX tại $url..."
+            VapixPtzClient.probeVapix(url, cam.username, cam.passwordPlain, cam.certPinSha256)
+                .onSuccess { info ->
+                    repository.updatePtzConfig(
+                        id = cam.id,
+                        ptzProtocol = PtzProtocol.VAPIX,
+                        vapixBaseUrl = url,
+                        vapixChannel = cam.vapixChannel,
+                        supportsPtz = true
+                    )
+                    val msg = "VAPIX OK: $info"
+                    _ptzFeedback.value = msg
+                    showMessage(msg)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Không kết nối được VAPIX."
+                    _ptzFeedback.value = msg
+                    showMessage(msg)
+                }
+        }
+    }
+
+    fun setAutoTrackingForCamera(cameraId: Long, enabled: Boolean) {
+        if (enabled) {
+            _autoTrackingCameraId.value = cameraId
+            _selectedPtzCameraId.value = cameraId
+            val mode = settings.value.autoTrackingMode
+            viewModelScope.launch {
+                val cam = repository.getCameraDecrypted(cameraId) ?: return@launch
+                val tryVapixHw = mode == "VAPIX" || (mode == "AUTO" && (resolvePtzProtocol(cam) == PtzProtocol.VAPIX || cam.vapixBaseUrl.isNotBlank()))
+                if (tryVapixHw) {
+                    val res = VapixPtzClient.setHardwareAutotracking(
+                        baseUrl = vapixUrlFor(cam),
+                        enabled = true,
+                        username = cam.username,
+                        password = cam.passwordPlain,
+                        certPinSha256 = cam.certPinSha256
+                    )
+                    if (res.isSuccess) {
+                        _trackingStatusText.value = "Đang bật Autotracking phần cứng (VAPIX)"
+                        _ptzFeedback.value = res.getOrNull()
+                        return@launch
+                    }
+                }
+                _trackingStatusText.value = "Đang bám mục tiêu (khung hình → ${if (resolvePtzProtocol(cam) == PtzProtocol.VAPIX) "VAPIX" else "ONVIF/VAPIX"})"
+                _ptzFeedback.value = _trackingStatusText.value
+            }
+        } else {
+            val prevId = _autoTrackingCameraId.value ?: cameraId
+            _autoTrackingCameraId.value = null
+            _trackingStatusText.value = null
+            trackingPulseJob?.cancel()
+            viewModelScope.launch {
+                val cam = repository.getCameraDecrypted(prevId) ?: return@launch
+                VapixPtzClient.setHardwareAutotracking(
+                    baseUrl = vapixUrlFor(cam),
+                    enabled = false,
+                    username = cam.username,
+                    password = cam.passwordPlain,
+                    certPinSha256 = cam.certPinSha256
+                )
+            }
+            ptzStop(prevId)
+        }
+    }
+
+    fun sendAutoTrackingPulse(cameraId: Long, pan: Float, tilt: Float) {
+        if (_autoTrackingCameraId.value != cameraId) return
+        trackingPulseJob?.cancel()
+        trackingPulseJob = viewModelScope.launch {
+            val rawCam = repository.getCameraDecrypted(cameraId) ?: return@launch
+            val proto = effectiveTrackingProtocol(rawCam)
+            val pulseMs = settings.value.ptzPulseMs.toLong().coerceIn(120L, 600L)
+            val moved = executeDualMove(rawCam, pan, tilt, 0f, preferredOverride = proto)
+            moved.onSuccess { label ->
+                _trackingStatusText.value = "Bám mục tiêu ($label): pan=${"%.2f".format(pan)} tilt=${"%.2f".format(tilt)}"
+                delay(pulseMs)
+                executeDualStop(rawCam, preferredOverride = proto)
+            }.onFailure { err ->
+                _trackingStatusText.value = "Autotracking lỗi: ${err.message}"
+            }
+        }
+    }
+
+    private fun effectiveTrackingProtocol(cam: CameraDevice): PtzProtocol {
+        return when (settings.value.autoTrackingMode.uppercase()) {
+            "VAPIX" -> PtzProtocol.VAPIX
+            "ONVIF" -> PtzProtocol.ONVIF
+            else -> resolvePtzProtocol(cam)
+        }
+    }
 
     private suspend fun inspectAndPersistOnvif(cam: CameraDevice): Pair<CameraDevice, String> {
         val scheme = if (cam.useTls) "https" else "http"
@@ -762,6 +887,122 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun executeDualMove(
+        rawCam: CameraDevice,
+        pan: Float,
+        tilt: Float,
+        zoom: Float,
+        preferredOverride: PtzProtocol? = null
+    ): Result<String> {
+        val proto = preferredOverride ?: resolvePtzProtocol(rawCam)
+        val vapixUrl = vapixUrlFor(rawCam)
+        if (proto == PtzProtocol.VAPIX) {
+            return VapixPtzClient.continuousMove(
+                baseUrl = vapixUrl,
+                channel = rawCam.vapixChannel,
+                pan = pan,
+                tilt = tilt,
+                zoom = zoom,
+                username = rawCam.username,
+                password = rawCam.passwordPlain,
+                certPinSha256 = rawCam.certPinSha256
+            ).map { "VAPIX" }
+        }
+
+        // Try ONVIF first (if ONVIF mode or AUTO)
+        val (onvifCam, onvifErr) = ensurePtzEndpoint(rawCam)
+        if (onvifCam != null) {
+            val token = onvifCam.mainProfileToken.ifBlank { "Profile_1" }
+            val onvifRes = OnvifPtzClient.continuousMove(
+                ptzServiceUrl = onvifCam.ptzServiceUrl,
+                profileToken = token,
+                username = onvifCam.username,
+                password = onvifCam.passwordPlain,
+                pan = pan,
+                tilt = tilt,
+                zoom = zoom,
+                certPinSha256 = onvifCam.certPinSha256
+            )
+            if (onvifRes.isSuccess) return Result.success("ONVIF")
+            if (proto == PtzProtocol.ONVIF) return Result.failure(onvifRes.exceptionOrNull() ?: IllegalStateException("Lỗi ONVIF PTZ"))
+            // AUTO fallback to VAPIX
+            val vapixFallback = VapixPtzClient.continuousMove(
+                baseUrl = vapixUrl,
+                channel = rawCam.vapixChannel,
+                pan = pan,
+                tilt = tilt,
+                zoom = zoom,
+                username = rawCam.username,
+                password = rawCam.passwordPlain,
+                certPinSha256 = rawCam.certPinSha256
+            )
+            return if (vapixFallback.isSuccess) {
+                repository.updatePtzConfig(rawCam.id, PtzProtocol.AUTO, vapixUrl, rawCam.vapixChannel, true)
+                Result.success("VAPIX")
+            } else {
+                Result.failure(
+                    IllegalStateException(
+                        "ONVIF: ${onvifRes.exceptionOrNull()?.message} | VAPIX: ${vapixFallback.exceptionOrNull()?.message}"
+                    )
+                )
+            }
+        }
+
+        if (proto == PtzProtocol.ONVIF) {
+            return Result.failure(IllegalStateException(onvifErr ?: "Camera chưa có ONVIF PTZ URL."))
+        }
+
+        // ONVIF unavailable in AUTO mode -> try VAPIX directly
+        val vapixRes = VapixPtzClient.continuousMove(
+            baseUrl = vapixUrl,
+            channel = rawCam.vapixChannel,
+            pan = pan,
+            tilt = tilt,
+            zoom = zoom,
+            username = rawCam.username,
+            password = rawCam.passwordPlain,
+            certPinSha256 = rawCam.certPinSha256
+        )
+        return if (vapixRes.isSuccess) {
+            repository.updatePtzConfig(rawCam.id, PtzProtocol.VAPIX, vapixUrl, rawCam.vapixChannel, true)
+            Result.success("VAPIX")
+        } else {
+            Result.failure(
+                IllegalStateException(
+                    "ONVIF: ${onvifErr ?: "Không có PTZ URL"} | VAPIX: ${vapixRes.exceptionOrNull()?.message}"
+                )
+            )
+        }
+    }
+
+    private suspend fun executeDualStop(
+        cam: CameraDevice,
+        preferredOverride: PtzProtocol? = null
+    ): Result<Unit> {
+        val proto = preferredOverride ?: resolvePtzProtocol(cam)
+        if (proto == PtzProtocol.VAPIX) {
+            return VapixPtzClient.stop(
+                baseUrl = vapixUrlFor(cam),
+                channel = cam.vapixChannel,
+                username = cam.username,
+                password = cam.passwordPlain,
+                certPinSha256 = cam.certPinSha256
+            )
+        }
+        if (cam.ptzServiceUrl.isNotBlank()) {
+            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+            val r = OnvifPtzClient.stop(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+            if (r.isSuccess || proto == PtzProtocol.ONVIF) return r
+        }
+        return VapixPtzClient.stop(
+            baseUrl = vapixUrlFor(cam),
+            channel = cam.vapixChannel,
+            username = cam.username,
+            password = cam.passwordPlain,
+            certPinSha256 = cam.certPinSha256
+        )
+    }
+
     fun refreshCameraOnvif(cameraId: Long) {
         viewModelScope.launch {
             val cam = repository.getCameraDecrypted(cameraId) ?: return@launch
@@ -782,33 +1023,19 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPtzCameraId.value = camId
         viewModelScope.launch {
             val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
-            val (cam, errMsg) = ensurePtzEndpoint(rawCam)
-            if (cam == null) {
-                _ptzFeedback.value = errMsg ?: "Camera này chưa cấu hình dịch vụ ONVIF PTZ."
-                return@launch
-            }
-            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
             val spd = _ptzSpeed.value
-            val res = OnvifPtzClient.continuousMove(
-                ptzServiceUrl = cam.ptzServiceUrl,
-                profileToken = token,
-                username = cam.username,
-                password = cam.passwordPlain,
-                pan = pan * spd,
-                tilt = tilt * spd,
-                zoom = zoom * spd,
-                certPinSha256 = cam.certPinSha256
-            )
-            res.onSuccess {
-                val action = when {
-                    zoom > 0f -> "Zoom +"
-                    zoom < 0f -> "Zoom -"
-                    else -> "Xoay PTZ"
+            executeDualMove(rawCam, pan * spd, tilt * spd, zoom * spd)
+                .onSuccess { protoLabel ->
+                    val action = when {
+                        zoom > 0f -> "Zoom +"
+                        zoom < 0f -> "Zoom -"
+                        else -> "Xoay PTZ"
+                    }
+                    _ptzFeedback.value = "$action [$protoLabel] (${(spd * 100).toInt()}%)"
                 }
-                _ptzFeedback.value = "$action (${(spd * 100).toInt()}%) • token=$token"
-            }.onFailure { err ->
-                _ptzFeedback.value = err.message ?: "Lỗi PTZ."
-            }
+                .onFailure { err ->
+                    _ptzFeedback.value = err.message ?: "Lỗi PTZ."
+                }
         }
     }
 
@@ -816,9 +1043,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         val camId = resolveTargetCameraId(cameraId) ?: return
         viewModelScope.launch {
             val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isBlank()) return@launch
-            val token = cam.mainProfileToken.ifBlank { "Profile_1" }
-            OnvifPtzClient.stop(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+            executeDualStop(cam)
                 .onSuccess { _ptzFeedback.value = "Đã dừng PTZ." }
                 .onFailure { _ptzFeedback.value = it.message }
         }
@@ -829,9 +1054,34 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPtzCameraId.value = camId
         viewModelScope.launch {
             val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            val proto = resolvePtzProtocol(rawCam)
+            if (proto == PtzProtocol.VAPIX) {
+                val url = vapixUrlFor(rawCam)
+                val res = if (saveAsHome) {
+                    VapixPtzClient.setHome(url, rawCam.vapixChannel, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                } else {
+                    VapixPtzClient.gotoHome(url, rawCam.vapixChannel, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                }
+                res.onSuccess {
+                    _ptzFeedback.value = if (saveAsHome) "Đã lưu Home [VAPIX]." else "Về vị trí Home [VAPIX]."
+                }.onFailure { _ptzFeedback.value = it.message }
+                return@launch
+            }
             val (cam, errMsg) = ensurePtzEndpoint(rawCam)
             if (cam == null) {
-                _ptzFeedback.value = errMsg ?: "Camera chưa hỗ trợ ONVIF PTZ."
+                if (proto == PtzProtocol.AUTO) {
+                    val url = vapixUrlFor(rawCam)
+                    val res = if (saveAsHome) {
+                        VapixPtzClient.setHome(url, rawCam.vapixChannel, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                    } else {
+                        VapixPtzClient.gotoHome(url, rawCam.vapixChannel, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                    }
+                    res.onSuccess {
+                        _ptzFeedback.value = if (saveAsHome) "Đã lưu Home [VAPIX]." else "Về vị trí Home [VAPIX]."
+                    }.onFailure { _ptzFeedback.value = errMsg ?: it.message }
+                } else {
+                    _ptzFeedback.value = errMsg ?: "Camera chưa hỗ trợ ONVIF PTZ."
+                }
                 return@launch
             }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
@@ -841,7 +1091,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
                 OnvifPtzClient.gotoHome(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
             }
             res.onSuccess {
-                _ptzFeedback.value = if (saveAsHome) "Đã lưu vị trí Home." else "Đang quay về vị trí Home."
+                _ptzFeedback.value = if (saveAsHome) "Đã lưu vị trí Home [ONVIF]." else "Đang quay về Home [ONVIF]."
             }.onFailure { _ptzFeedback.value = it.message }
         }
     }
@@ -851,6 +1101,15 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPtzCameraId.value = camId
         viewModelScope.launch {
             val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (resolvePtzProtocol(rawCam) == PtzProtocol.VAPIX) {
+                VapixPtzClient.setPreset(vapixUrlFor(rawCam), rawCam.vapixChannel, name, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                    .onSuccess { tok ->
+                        repository.savePreset(rawCam.id, tok, name)
+                        _ptzFeedback.value = "Đã lưu Preset [VAPIX]: $name"
+                    }
+                    .onFailure { _ptzFeedback.value = it.message }
+                return@launch
+            }
             val (cam, errMsg) = ensurePtzEndpoint(rawCam)
             if (cam == null) {
                 _ptzFeedback.value = errMsg ?: "Camera chưa có PTZ URL."
@@ -860,7 +1119,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
             OnvifPtzClient.setPreset(cam.ptzServiceUrl, token, name, cam.username, cam.passwordPlain, cam.certPinSha256)
                 .onSuccess { presetToken ->
                     repository.savePreset(cam.id, presetToken, name)
-                    _ptzFeedback.value = "Đã lưu Preset: $name"
+                    _ptzFeedback.value = "Đã lưu Preset [ONVIF]: $name"
                 }
                 .onFailure { _ptzFeedback.value = it.message }
         }
@@ -870,6 +1129,12 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         val camId = resolveTargetCameraId(cameraId ?: preset.cameraId) ?: return
         viewModelScope.launch {
             val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (resolvePtzProtocol(rawCam) == PtzProtocol.VAPIX) {
+                VapixPtzClient.gotoPreset(vapixUrlFor(rawCam), rawCam.vapixChannel, preset.token, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                    .onSuccess { _ptzFeedback.value = "Đang chuyển tới Preset [VAPIX]: ${preset.name}" }
+                    .onFailure { _ptzFeedback.value = it.message }
+                return@launch
+            }
             val (cam, errMsg) = ensurePtzEndpoint(rawCam)
             if (cam == null) {
                 _ptzFeedback.value = errMsg ?: "Camera chưa có PTZ URL."
@@ -877,7 +1142,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
             }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
             OnvifPtzClient.gotoPreset(cam.ptzServiceUrl, token, preset.token, cam.username, cam.passwordPlain, cam.certPinSha256)
-                .onSuccess { _ptzFeedback.value = "Đang di chuyển tới Preset: ${preset.name}" }
+                .onSuccess { _ptzFeedback.value = "Đang di chuyển tới Preset [ONVIF]: ${preset.name}" }
                 .onFailure { _ptzFeedback.value = it.message }
         }
     }
@@ -886,7 +1151,9 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         val camId = resolveTargetCameraId(cameraId ?: preset.cameraId) ?: return
         viewModelScope.launch {
             val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isNotBlank()) {
+            if (resolvePtzProtocol(cam) == PtzProtocol.VAPIX) {
+                VapixPtzClient.removePreset(vapixUrlFor(cam), cam.vapixChannel, preset.token, cam.username, cam.passwordPlain, cam.certPinSha256)
+            } else if (cam.ptzServiceUrl.isNotBlank()) {
                 val token = cam.mainProfileToken.ifBlank { "Profile_1" }
                 OnvifPtzClient.removePreset(cam.ptzServiceUrl, token, preset.token, cam.username, cam.passwordPlain, cam.certPinSha256)
             }
@@ -900,6 +1167,15 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPtzCameraId.value = camId
         viewModelScope.launch {
             val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (resolvePtzProtocol(rawCam) == PtzProtocol.VAPIX) {
+                VapixPtzClient.getStatus(vapixUrlFor(rawCam), rawCam.vapixChannel, rawCam.username, rawCam.passwordPlain, rawCam.certPinSha256)
+                    .onSuccess {
+                        _ptzStatus.value = it
+                        _ptzFeedback.value = "Cập nhật trạng thái PTZ [VAPIX] OK."
+                    }
+                    .onFailure { _ptzFeedback.value = it.message }
+                return@launch
+            }
             val (cam, errMsg) = ensurePtzEndpoint(rawCam)
             if (cam == null) {
                 _ptzStatus.value = PtzStatusReport(moveStatus = "Không hỗ trợ PTZ")
@@ -910,7 +1186,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
             OnvifPtzClient.getStatus(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
                 .onSuccess {
                     _ptzStatus.value = it
-                    _ptzFeedback.value = "Cập nhật trạng thái PTZ thành công."
+                    _ptzFeedback.value = "Cập nhật trạng thái PTZ [ONVIF] OK."
                 }
                 .onFailure { _ptzFeedback.value = it.message }
         }
@@ -921,6 +1197,12 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPtzCameraId.value = camId
         viewModelScope.launch {
             var cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (resolvePtzProtocol(cam) == PtzProtocol.VAPIX) {
+                VapixPtzClient.moveFocus(vapixUrlFor(cam), cam.vapixChannel, speed, cam.username, cam.passwordPlain, cam.certPinSha256)
+                    .onSuccess { _ptzFeedback.value = if (speed > 0) "Lấy nét xa [VAPIX]" else "Lấy nét gần [VAPIX]" }
+                    .onFailure { _ptzFeedback.value = it.message }
+                return@launch
+            }
             if (cam.imagingServiceUrl.isBlank() && (cam.onvifServiceUrl.isNotBlank() || cam.supportsOnvif)) {
                 cam = inspectAndPersistOnvif(cam).first
             }
@@ -930,12 +1212,12 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
                 } else ""
             }
             if (imagingUrl.isBlank()) {
-                _ptzFeedback.value = "Lấy nét yêu cầu dịch vụ ONVIF Imaging tương thích."
+                _ptzFeedback.value = "Lấy nét yêu cầu dịch vụ ONVIF Imaging hoặc VAPIX."
                 return@launch
             }
             val token = cam.videoSourceToken.ifBlank { cam.mainProfileToken.ifBlank { "VideoSource_1" } }
             OnvifPtzClient.moveFocus(imagingUrl, token, speed, cam.username, cam.passwordPlain, cam.certPinSha256)
-                .onSuccess { _ptzFeedback.value = if (speed > 0) "Lấy nét xa (Far)" else "Lấy nét gần (Near)" }
+                .onSuccess { _ptzFeedback.value = if (speed > 0) "Lấy nét xa [ONVIF]" else "Lấy nét gần [ONVIF]" }
                 .onFailure { _ptzFeedback.value = it.message }
         }
     }
@@ -944,6 +1226,10 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         val camId = resolveTargetCameraId(cameraId) ?: return
         viewModelScope.launch {
             val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (resolvePtzProtocol(cam) == PtzProtocol.VAPIX) {
+                VapixPtzClient.stopFocus(vapixUrlFor(cam), cam.vapixChannel, cam.username, cam.passwordPlain, cam.certPinSha256)
+                return@launch
+            }
             val imagingUrl = cam.imagingServiceUrl.ifBlank {
                 if (cam.onvifServiceUrl.isNotBlank()) {
                     cam.onvifServiceUrl.replace("device_service", "imaging_service")
@@ -1017,6 +1303,29 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     fun updateExternalConsent(allowed: Boolean) = viewModelScope.launch { prefs.updateExternalConsent(allowed) }
     fun updatePreferTcpRtsp(preferTcp: Boolean) = viewModelScope.launch { prefs.updatePreferTcpRtsp(preferTcp) }
 
+    fun updateAutoTrackingEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefs.updateAutoTrackingEnabled(enabled)
+        if (!enabled) {
+            _autoTrackingCameraId.value = null
+            _trackingStatusText.value = null
+            trackingPulseJob?.cancel()
+        }
+    }
+    fun updateAutoTrackingMode(mode: String) = viewModelScope.launch { prefs.updateAutoTrackingMode(mode) }
+    fun updateAutoTrackingSensitivity(value: Int) = viewModelScope.launch { prefs.updateAutoTrackingSensitivity(value) }
+    fun updateAutoTrackingDeadzone(value: Float) = viewModelScope.launch { prefs.updateAutoTrackingDeadzone(value) }
+    fun updateAutoTrackingMaxSpeed(value: Float) = viewModelScope.launch { prefs.updateAutoTrackingMaxSpeed(value) }
+    fun updateAutoTrackingCooldownMs(ms: Int) = viewModelScope.launch { prefs.updateAutoTrackingCooldownMs(ms) }
+    fun updateAutoTrackingInvertPan(invert: Boolean) = viewModelScope.launch { prefs.updateAutoTrackingInvertPan(invert) }
+    fun updateAutoTrackingInvertTilt(invert: Boolean) = viewModelScope.launch { prefs.updateAutoTrackingInvertTilt(invert) }
+    fun updateAutoTrackingReturnHomeSec(sec: Int) = viewModelScope.launch { prefs.updateAutoTrackingReturnHomeSec(sec) }
+    fun updateShowTrackingOverlay(show: Boolean) = viewModelScope.launch { prefs.updateShowTrackingOverlay(show) }
+    fun updateDefaultPtzProtocol(protocol: String) = viewModelScope.launch { prefs.updateDefaultPtzProtocol(protocol) }
+    fun updatePtzPulseMs(ms: Int) = viewModelScope.launch { prefs.updatePtzPulseMs(ms) }
+    fun updateKeepScreenOnLive(enabled: Boolean) = viewModelScope.launch { prefs.updateKeepScreenOnLive(enabled) }
+    fun updateShowTelemetryHud(enabled: Boolean) = viewModelScope.launch { prefs.updateShowTelemetryHud(enabled) }
+    fun updateAutoReconnectOnError(enabled: Boolean) = viewModelScope.launch { prefs.updateAutoReconnectOnError(enabled) }
+
     suspend fun exportBackupJson(): String = repository.exportCamerasJson()
 
     fun importBackupJson(json: String) {
@@ -1083,5 +1392,6 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         watchdogJob?.cancel()
         rotationJob?.cancel()
         patrolJob?.cancel()
+        trackingPulseJob?.cancel()
     }
 }

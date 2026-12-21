@@ -4,6 +4,7 @@ import com.example.camera.AlertSeverity
 import com.example.camera.CameraDevice
 import com.example.camera.CameraStatus
 import com.example.camera.ConnectionType
+import com.example.camera.PtzProtocol
 import com.example.security.KeystoreCrypto
 import com.example.security.UrlValidator
 import kotlinx.coroutines.Dispatchers
@@ -184,6 +185,22 @@ class VmsRepository(private val db: VmsDatabase) {
         )
     }
 
+    suspend fun updatePtzConfig(
+        id: Long,
+        ptzProtocol: PtzProtocol,
+        vapixBaseUrl: String,
+        vapixChannel: Int,
+        supportsPtz: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        db.cameraDao().updatePtzConfig(
+            id = id,
+            ptzProtocol = ptzProtocol.name,
+            vapixBaseUrl = vapixBaseUrl.trim(),
+            vapixChannel = vapixChannel.coerceAtLeast(1),
+            supportsPtz = supportsPtz
+        )
+    }
+
     suspend fun saveLayout(name: String, gridSlots: Int, cameraIds: List<Long>, rotationSeconds: Int) =
         withContext(Dispatchers.IO) {
             db.layoutDao().insert(
@@ -274,6 +291,9 @@ class VmsRepository(private val db: VmsDatabase) {
                     put("onvifServiceUrl", cam.onvifServiceUrl)
                     put("ptzServiceUrl", cam.ptzServiceUrl)
                     put("imagingServiceUrl", cam.imagingServiceUrl)
+                    put("ptzProtocol", cam.ptzProtocol)
+                    put("vapixBaseUrl", cam.vapixBaseUrl)
+                    put("vapixChannel", cam.vapixChannel)
                     put("mainProfileToken", cam.mainProfileToken)
                     put("subProfileToken", cam.subProfileToken)
                     put("videoSourceToken", cam.videoSourceToken)
@@ -322,6 +342,9 @@ class VmsRepository(private val db: VmsDatabase) {
                     onvifServiceUrl = obj.optString("onvifServiceUrl"),
                     ptzServiceUrl = obj.optString("ptzServiceUrl"),
                     imagingServiceUrl = obj.optString("imagingServiceUrl"),
+                    ptzProtocol = obj.optString("ptzProtocol", "AUTO"),
+                    vapixBaseUrl = obj.optString("vapixBaseUrl"),
+                    vapixChannel = obj.optInt("vapixChannel", 1).coerceAtLeast(1),
                     mainProfileToken = obj.optString("mainProfileToken"),
                     subProfileToken = obj.optString("subProfileToken"),
                     videoSourceToken = obj.optString("videoSourceToken"),
@@ -368,6 +391,9 @@ class VmsRepository(private val db: VmsDatabase) {
         onvifServiceUrl = onvifServiceUrl,
         ptzServiceUrl = ptzServiceUrl,
         imagingServiceUrl = imagingServiceUrl,
+        ptzProtocol = runCatching { PtzProtocol.valueOf(ptzProtocol) }.getOrDefault(PtzProtocol.AUTO),
+        vapixBaseUrl = vapixBaseUrl,
+        vapixChannel = vapixChannel.coerceAtLeast(1),
         mainProfileToken = mainProfileToken,
         subProfileToken = subProfileToken,
         videoSourceToken = videoSourceToken,
@@ -414,6 +440,9 @@ class VmsRepository(private val db: VmsDatabase) {
         onvifServiceUrl = onvifServiceUrl.trim(),
         ptzServiceUrl = ptzServiceUrl.trim(),
         imagingServiceUrl = imagingServiceUrl.trim(),
+        ptzProtocol = ptzProtocol.name,
+        vapixBaseUrl = vapixBaseUrl.trim(),
+        vapixChannel = vapixChannel.coerceAtLeast(1),
         mainProfileToken = mainProfileToken.trim(),
         subProfileToken = subProfileToken.trim(),
         videoSourceToken = videoSourceToken.trim(),

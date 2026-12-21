@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.example.camera.CameraDevice
 import com.example.camera.CameraStatus
 import com.example.camera.ConnectionType
+import com.example.camera.PtzProtocol
 import com.example.database.VmsRepository
 import com.example.security.UrlValidator
 import com.example.ui.VmsViewModel
@@ -457,6 +458,9 @@ fun CameraEditorSheet(
     var onvifUrl by remember { mutableStateOf(initial?.onvifServiceUrl.orEmpty()) }
     var ptzUrl by remember { mutableStateOf(initial?.ptzServiceUrl.orEmpty()) }
     var imagingUrl by remember { mutableStateOf(initial?.imagingServiceUrl.orEmpty()) }
+    var ptzProtocol by remember { mutableStateOf(initial?.ptzProtocol ?: PtzProtocol.AUTO) }
+    var vapixUrl by remember { mutableStateOf(initial?.vapixBaseUrl.orEmpty()) }
+    var vapixChannel by remember { mutableStateOf((initial?.vapixChannel ?: 1).toString()) }
     var mainToken by remember { mutableStateOf(initial?.mainProfileToken.orEmpty()) }
     var subToken by remember { mutableStateOf(initial?.subProfileToken.orEmpty()) }
     var videoSourceToken by remember { mutableStateOf(initial?.videoSourceToken.orEmpty()) }
@@ -572,6 +576,38 @@ fun CameraEditorSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            Text("Giao thức điều khiển PTZ", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PtzProtocol.entries.forEach { p ->
+                    FilterChip(
+                        selected = ptzProtocol == p,
+                        onClick = { ptzProtocol = p },
+                        label = { Text(p.labelVi) }
+                    )
+                }
+            }
+            if (ptzProtocol == PtzProtocol.VAPIX || ptzProtocol == PtzProtocol.AUTO) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = vapixUrl,
+                        onValueChange = { vapixUrl = it },
+                        label = { Text("VAPIX URL (tùy chọn)") },
+                        placeholder = { Text("http://192.168.1.x:80") },
+                        singleLine = true,
+                        modifier = Modifier.weight(2.2f)
+                    )
+                    OutlinedTextField(
+                        value = vapixChannel,
+                        onValueChange = { vapixChannel = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Kênh") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = username,
@@ -690,6 +726,33 @@ fun CameraEditorSheet(
                     Text("Đọc ONVIF")
                 }
             }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        val base = com.example.ptz.VapixPtzClient.buildBaseUrl(
+                            host = host.trim(),
+                            port = onvifPort.toIntOrNull() ?: if (useTls) 443 else 80,
+                            useTls = useTls,
+                            overrideBaseUrl = vapixUrl
+                        )
+                        val res = viewModel.probeVapixDraft(base, username, password, certPin)
+                        busy = false
+                        res.onSuccess { info ->
+                            vapixUrl = base
+                            ptzProtocol = PtzProtocol.VAPIX
+                            supportsPtz = true
+                            feedback = "VAPIX OK: $info"
+                        }.onFailure { err ->
+                            feedback = err.message ?: "Không kết nối được VAPIX."
+                        }
+                    }
+                },
+                enabled = !busy && (vapixUrl.isNotBlank() || host.isNotBlank()),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("Kiểm tra & kích hoạt Axis VAPIX PTZ")
+            }
 
             if (busy) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
@@ -726,6 +789,9 @@ fun CameraEditorSheet(
                             onvifServiceUrl = onvifUrl.trim(),
                             ptzServiceUrl = ptzUrl.trim(),
                             imagingServiceUrl = imagingUrl.trim(),
+                            ptzProtocol = ptzProtocol,
+                            vapixBaseUrl = vapixUrl.trim(),
+                            vapixChannel = vapixChannel.toIntOrNull()?.coerceAtLeast(1) ?: 1,
                             mainProfileToken = mainToken.trim(),
                             subProfileToken = subToken.trim(),
                             videoSourceToken = videoSourceToken.trim(),

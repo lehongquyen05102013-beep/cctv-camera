@@ -80,6 +80,9 @@ fun PtzControlScreen(
     }
     val presets by (presetsFlow?.collectAsState(initial = emptyList())
         ?: remember { mutableStateOf(emptyList()) })
+    val settingsState by viewModel.settings.collectAsState()
+    val autoTrackingCamId by viewModel.autoTrackingCameraId.collectAsState()
+    val minPulseMs = settingsState.ptzPulseMs.toLong()
     var showAddPreset by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
 
@@ -95,7 +98,7 @@ fun PtzControlScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Giao thức ONVIF PTZ SOAP 1.2 / 1.1 (tự đồng bộ giờ cam, nhấn giữ để xoay & thả để dừng)",
+                text = "Hỗ trợ song song ONVIF PTZ (SOAP 1.2/1.1) & Axis VAPIX (/axis-cgi/com/ptz.cgi) + Autotracking",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -134,7 +137,34 @@ fun PtzControlScreen(
             }
         }
 
-        if (selected != null && selected.ptzServiceUrl.isBlank()) {
+        if (selected != null) {
+            item {
+                val isTracking = settingsState.autoTrackingEnabled && autoTrackingCamId == selected.id
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = isTracking,
+                        onClick = {
+                            if (!isTracking && !settingsState.autoTrackingEnabled) {
+                                viewModel.updateAutoTrackingEnabled(true)
+                            }
+                            viewModel.setAutoTrackingForCamera(selected.id, !isTracking)
+                        },
+                        label = { Text(if (isTracking) "Autotracking: BẬT" else "Bật Autotracking") }
+                    )
+                    FilledTonalButton(onClick = { viewModel.refreshCameraOnvif(selected.id) }) {
+                        Text("Đọc ONVIF")
+                    }
+                    FilledTonalButton(onClick = { viewModel.refreshCameraVapix(selected.id) }) {
+                        Text("Thử VAPIX")
+                    }
+                }
+            }
+        }
+
+        if (selected != null && selected.ptzServiceUrl.isBlank() && selected.vapixBaseUrl.isBlank()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -142,21 +172,12 @@ fun PtzControlScreen(
                     border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Camera \"${selected.name}\" chưa có ONVIF PTZ URL.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CautionAmber,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(onClick = { viewModel.refreshCameraOnvif(selected.id) }) {
-                            Text("Đọc ONVIF")
-                        }
-                    }
+                    Text(
+                        text = "Camera \"${selected.name}\" chưa có URL PTZ (ONVIF/VAPIX). Bấm \"Đọc ONVIF\" hoặc \"Thử VAPIX\" ở trên để tự nhận diện.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CautionAmber,
+                        modifier = Modifier.padding(14.dp)
+                    )
                 }
             }
         }
@@ -214,12 +235,12 @@ fun PtzControlScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PtzPadButton("↖", "Xoay lên trái", "ptz_up_left", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-0.8f, 0.8f, 0f, selected?.id) }
-                        PtzIconButton(Icons.Default.KeyboardArrowUp, "Xoay lên", "ptz_up", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0f, 1f, 0f, selected?.id) }
-                        PtzPadButton("↗", "Xoay lên phải", "ptz_up_right", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0.8f, 0.8f, 0f, selected?.id) }
+                        PtzPadButton("↖", "Xoay lên trái", "ptz_up_left", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-0.8f, 0.8f, 0f, selected?.id) }
+                        PtzIconButton(Icons.Default.KeyboardArrowUp, "Xoay lên", "ptz_up", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0f, 1f, 0f, selected?.id) }
+                        PtzPadButton("↗", "Xoay lên phải", "ptz_up_right", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0.8f, 0.8f, 0f, selected?.id) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Xoay trái", "ptz_left", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-1f, 0f, 0f, selected?.id) }
+                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Xoay trái", "ptz_left", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-1f, 0f, 0f, selected?.id) }
                         Surface(
                             onClick = { viewModel.ptzStop(selected?.id) },
                             shape = CircleShape,
@@ -230,12 +251,12 @@ fun PtzControlScreen(
                                 Icon(Icons.Default.Stop, "Dừng PTZ", tint = MaterialTheme.colorScheme.error)
                             }
                         }
-                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Xoay phải", "ptz_right", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(1f, 0f, 0f, selected?.id) }
+                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Xoay phải", "ptz_right", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(1f, 0f, 0f, selected?.id) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PtzPadButton("↙", "Xoay xuống trái", "ptz_down_left", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-0.8f, -0.8f, 0f, selected?.id) }
-                        PtzIconButton(Icons.Default.KeyboardArrowDown, "Xoay xuống", "ptz_down", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0f, -1f, 0f, selected?.id) }
-                        PtzPadButton("↘", "Xoay xuống phải", "ptz_down_right", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0.8f, -0.8f, 0f, selected?.id) }
+                        PtzPadButton("↙", "Xoay xuống trái", "ptz_down_left", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-0.8f, -0.8f, 0f, selected?.id) }
+                        PtzIconButton(Icons.Default.KeyboardArrowDown, "Xoay xuống", "ptz_down", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0f, -1f, 0f, selected?.id) }
+                        PtzPadButton("↘", "Xoay xuống phải", "ptz_down_right", minPulseMs = minPulseMs, onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0.8f, -0.8f, 0f, selected?.id) }
                     }
 
                     Spacer(Modifier.height(6.dp))
@@ -249,6 +270,7 @@ fun PtzControlScreen(
                             contentDescriptionText = "Zoom vào",
                             testTagName = "ptz_zoom_in",
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -263,6 +285,7 @@ fun PtzControlScreen(
                             contentDescriptionText = "Zoom ra",
                             testTagName = "ptz_zoom_out",
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -282,6 +305,7 @@ fun PtzControlScreen(
                             contentDescriptionText = "Lấy nét gần",
                             testTagName = "ptz_focus_near",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -296,6 +320,7 @@ fun PtzControlScreen(
                             contentDescriptionText = "Lấy nét xa",
                             testTagName = "ptz_focus_far",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -451,6 +476,7 @@ private fun PtzPadButton(
     label: String,
     desc: String,
     tag: String,
+    minPulseMs: Long = 180L,
     onStop: () -> Unit,
     onStart: () -> Unit
 ) {
@@ -461,6 +487,7 @@ private fun PtzPadButton(
         testTagName = tag,
         shape = RoundedCornerShape(16.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        minPulseMs = minPulseMs,
         modifier = Modifier.size(64.dp)
     ) {
         Text(label, style = MaterialTheme.typography.headlineSmall, color = TelemetryCyan)
@@ -472,6 +499,7 @@ private fun PtzIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     desc: String,
     tag: String,
+    minPulseMs: Long = 180L,
     onStop: () -> Unit,
     onStart: () -> Unit
 ) {
@@ -482,6 +510,7 @@ private fun PtzIconButton(
         testTagName = tag,
         shape = RoundedCornerShape(16.dp),
         containerColor = MaterialTheme.colorScheme.primaryContainer,
+        minPulseMs = minPulseMs,
         modifier = Modifier.size(64.dp)
     ) {
         Icon(icon, null, tint = TelemetryCyan, modifier = Modifier.size(30.dp))

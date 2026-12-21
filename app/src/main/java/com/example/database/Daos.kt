@@ -98,6 +98,24 @@ interface CameraDao {
         serialNumber: String,
         hardwareId: String
     )
+
+    @Query(
+        """
+        UPDATE cameras
+        SET ptzProtocol = :ptzProtocol,
+            vapixBaseUrl = :vapixBaseUrl,
+            vapixChannel = :vapixChannel,
+            supportsPtz = CASE WHEN :supportsPtz THEN 1 ELSE supportsPtz END
+        WHERE id = :id
+        """
+    )
+    suspend fun updatePtzConfig(
+        id: Long,
+        ptzProtocol: String,
+        vapixBaseUrl: String,
+        vapixChannel: Int,
+        supportsPtz: Boolean
+    )
 }
 
 @Dao

@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,10 +65,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +85,9 @@ import com.example.camera.GridMode
 import com.example.camera.StreamQuality
 import com.example.database.LayoutEntity
 import com.example.monitoring.FreezeAndDeadStreamDetector
+import com.example.ptz.AutoTrackingConfig
+import com.example.ptz.AutoTrackingEngine
+import com.example.ptz.TrackingResult
 import com.example.rtsp.RtspStreamController
 import com.example.security.UrlValidator
 import com.example.ui.VmsViewModel
@@ -125,11 +133,35 @@ fun LiveViewScreen(
 
     val ptzSpeed by viewModel.ptzSpeed.collectAsStateWithLifecycle()
     val ptzFeedback by viewModel.ptzFeedback.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val autoTrackingCameraId by viewModel.autoTrackingCameraId.collectAsStateWithLifecycle()
+    val trackingStatus by viewModel.trackingStatusText.collectAsStateWithLifecycle()
+    val hostView = LocalView.current
+
+    val trackingConfig = remember(settings) {
+        AutoTrackingConfig(
+            sensitivity = settings.autoTrackingSensitivity,
+            deadzone = settings.autoTrackingDeadzone,
+            maxSpeed = settings.autoTrackingMaxSpeed,
+            cooldownMs = settings.autoTrackingCooldownMs.toLong(),
+            invertPan = settings.autoTrackingInvertPan,
+            invertTilt = settings.autoTrackingInvertTilt,
+            returnHomeSeconds = settings.autoTrackingReturnHomeSec
+        )
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
             nowClock = currentClockString()
             delay(1_000L)
+        }
+    }
+
+    DisposableEffect(settings.keepScreenOnLive, hostView) {
+        val prev = hostView.keepScreenOn
+        hostView.keepScreenOn = settings.keepScreenOnLive
+        onDispose {
+            hostView.keepScreenOn = prev
         }
     }
 
@@ -398,6 +430,11 @@ fun LiveViewScreen(
                                                 lowBandwidth = lowBandwidth,
                                                 preferTcpRtsp = preferTcpRtsp,
                                                 privacyMaskPreview = privacyMaskPreview,
+                                                showTelemetryHud = settings.showTelemetryHud,
+                                                autoReconnectOnError = settings.autoReconnectOnError,
+                                                isAutoTracking = settings.autoTrackingEnabled && autoTrackingCameraId == cam.id,
+                                                showTrackingOverlay = settings.showTrackingOverlay,
+                                                trackingConfig = trackingConfig,
                                                 isSelected = activePtzCamera?.id == cam.id && showPtzDock,
                                                 isSwapSelected = swapFirstIndex == globalIdx,
                                                 isRecording = recordingCameraId == cam.id,
@@ -437,6 +474,9 @@ fun LiveViewScreen(
                             presets = activePresets,
                             ptzSpeed = ptzSpeed,
                             ptzFeedback = ptzFeedback,
+                            isAutoTracking = settings.autoTrackingEnabled && autoTrackingCameraId == activePtzCamera.id,
+                            trackingStatus = trackingStatus,
+                            minPulseMs = settings.ptzPulseMs.toLong(),
                             onMove = { p, t, z -> viewModel.ptzMove(p, t, z, activePtzCamera.id) },
                             onStop = { viewModel.ptzStop(activePtzCamera.id) },
                             onFocus = { spd -> viewModel.ptzFocus(spd, activePtzCamera.id) },
@@ -444,6 +484,13 @@ fun LiveViewScreen(
                             onHome = { save -> viewModel.ptzHome(saveAsHome = save, cameraId = activePtzCamera.id) },
                             onSpeedChange = { viewModel.setPtzSpeed(it) },
                             onRefreshOnvif = { viewModel.refreshCameraOnvif(activePtzCamera.id) },
+                            onRefreshVapix = { viewModel.refreshCameraVapix(activePtzCamera.id) },
+                            onToggleAutoTracking = { enable ->
+                                if (enable && !settings.autoTrackingEnabled) {
+                                    viewModel.updateAutoTrackingEnabled(true)
+                                }
+                                viewModel.setAutoTrackingForCamera(activePtzCamera.id, enable)
+                            },
                             onGotoPreset = { viewModel.ptzGotoPreset(it, activePtzCamera.id) },
                             onSavePreset = { viewModel.ptzSavePreset(it, activePtzCamera.id) },
                             onClose = { showPtzDock = false }
@@ -457,6 +504,9 @@ fun LiveViewScreen(
                         presets = activePresets,
                         ptzSpeed = ptzSpeed,
                         ptzFeedback = ptzFeedback,
+                        isAutoTracking = settings.autoTrackingEnabled && autoTrackingCameraId == activePtzCamera.id,
+                        trackingStatus = trackingStatus,
+                        minPulseMs = settings.ptzPulseMs.toLong(),
                         onMove = { p, t, z -> viewModel.ptzMove(p, t, z, activePtzCamera.id) },
                         onStop = { viewModel.ptzStop(activePtzCamera.id) },
                         onFocus = { spd -> viewModel.ptzFocus(spd, activePtzCamera.id) },
@@ -464,6 +514,13 @@ fun LiveViewScreen(
                         onHome = { save -> viewModel.ptzHome(saveAsHome = save, cameraId = activePtzCamera.id) },
                         onSpeedChange = { viewModel.setPtzSpeed(it) },
                         onRefreshOnvif = { viewModel.refreshCameraOnvif(activePtzCamera.id) },
+                        onRefreshVapix = { viewModel.refreshCameraVapix(activePtzCamera.id) },
+                        onToggleAutoTracking = { enable ->
+                            if (enable && !settings.autoTrackingEnabled) {
+                                viewModel.updateAutoTrackingEnabled(true)
+                            }
+                            viewModel.setAutoTrackingForCamera(activePtzCamera.id, enable)
+                        },
                         onGotoPreset = { viewModel.ptzGotoPreset(it, activePtzCamera.id) },
                         onSavePreset = { viewModel.ptzSavePreset(it, activePtzCamera.id) },
                         onClose = { showPtzDock = false },
@@ -515,6 +572,11 @@ private fun LiveCameraTile(
     lowBandwidth: Boolean,
     preferTcpRtsp: Boolean,
     privacyMaskPreview: Boolean,
+    showTelemetryHud: Boolean,
+    autoReconnectOnError: Boolean,
+    isAutoTracking: Boolean,
+    showTrackingOverlay: Boolean,
+    trackingConfig: AutoTrackingConfig,
     isSelected: Boolean,
     isSwapSelected: Boolean,
     isRecording: Boolean,
@@ -529,11 +591,15 @@ private fun LiveCameraTile(
     }
     val telemetry by controller.telemetry.collectAsStateWithLifecycle()
     val detector = remember(camera.id) { FreezeAndDeadStreamDetector() }
+    val tracker = remember(camera.id) { AutoTrackingEngine() }
+    var lastTracking by remember(camera.id) { mutableStateOf(TrackingResult()) }
     var textureViewRef by remember(camera.id) { mutableStateOf<TextureView?>(null) }
     var anomalyLabel by remember(camera.id) { mutableStateOf<String?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+    var lastAuthUrl by remember(camera.id) { mutableStateOf("") }
+    var reconnectTick by remember(camera.id) { mutableStateOf(0) }
 
     val effectiveUrl = remember(camera.mainStreamUrl, camera.subStreamUrl, streamQuality, lowBandwidth) {
         camera.effectiveStreamUrl(streamQuality, lowBandwidth)
@@ -546,15 +612,44 @@ private fun LiveCameraTile(
         } else {
             effectiveUrl
         }
+        lastAuthUrl = authUrl
         controller.startStream(authUrl)
     }
 
-    LaunchedEffect(controller, camera.id) {
+    LaunchedEffect(controller, camera.id, isAutoTracking, autoReconnectOnError, trackingConfig) {
         var tick = 0
         while (true) {
             controller.pollMetrics()
             tick++
             val t = controller.telemetry.value
+
+            if (t.isPlaying && isAutoTracking) {
+                val trackBmp = textureViewRef?.takeIf { it.isAvailable }?.getBitmap(64, 36)
+                if (trackBmp != null) {
+                    val res = tracker.analyzeFrame(trackBmp, trackingConfig)
+                    trackBmp.recycle()
+                    lastTracking = res
+                    if (res.shouldMove) {
+                        viewModel.sendAutoTrackingPulse(camera.id, res.targetPan, res.targetTilt)
+                    } else if (res.shouldReturnHome) {
+                        viewModel.ptzHome(saveAsHome = false, cameraId = camera.id)
+                    }
+                }
+            } else if (!isAutoTracking) {
+                tracker.reset()
+                if (lastTracking.hasMotion) lastTracking = TrackingResult()
+            }
+
+            if (t.errorMessage.isNotBlank() && autoReconnectOnError && lastAuthUrl.isNotBlank()) {
+                reconnectTick++
+                if (reconnectTick >= 8) {
+                    reconnectTick = 0
+                    controller.startStream(lastAuthUrl)
+                }
+            } else {
+                reconnectTick = 0
+            }
+
             if (tick % 3 == 0) {
                 viewModel.reportLiveStreamTelemetry(
                     cameraId = camera.id,
@@ -589,6 +684,7 @@ private fun LiveCameraTile(
         onDispose {
             controller.release()
             detector.reset()
+            tracker.reset()
         }
     }
 
@@ -650,6 +746,42 @@ private fun LiveCameraTile(
                     translationY = panY
                 }
         )
+
+        // Real motion centroid & deadzone overlay when Autotracking is active
+        if (isAutoTracking && showTrackingOverlay && telemetry.isPlaying) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val dzW = size.width * trackingConfig.deadzone
+                val dzH = size.height * trackingConfig.deadzone
+                drawRect(
+                    color = TelemetryCyan.copy(alpha = 0.45f),
+                    topLeft = Offset((size.width - dzW) / 2f, (size.height - dzH) / 2f),
+                    size = Size(dzW, dzH),
+                    style = Stroke(width = 1.5f)
+                )
+                if (lastTracking.hasMotion) {
+                    val cx = ((lastTracking.centroidX + 1f) / 2f) * size.width
+                    val cy = ((1f - lastTracking.centroidY) / 2f) * size.height
+                    drawCircle(
+                        color = SignalEmerald,
+                        radius = 12f,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 2.5f)
+                    )
+                    drawLine(
+                        color = SignalEmerald.copy(alpha = 0.85f),
+                        start = Offset(cx - 18f, cy),
+                        end = Offset(cx + 18f, cy),
+                        strokeWidth = 2f
+                    )
+                    drawLine(
+                        color = SignalEmerald.copy(alpha = 0.85f),
+                        start = Offset(cx, cy - 18f),
+                        end = Offset(cx, cy + 18f),
+                        strokeWidth = 2f
+                    )
+                }
+            }
+        }
 
         // Privacy mask preview overlay (only when camera supports or preview toggled)
         if (privacyMaskPreview) {
@@ -757,20 +889,25 @@ private fun LiveCameraTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = buildString {
-                    if (telemetry.resolution.isNotBlank()) append(telemetry.resolution) else append(streamQuality.name)
-                    if (telemetry.fps > 0f) append(" • ${"%.0f".format(telemetry.fps)}fps")
-                    if (telemetry.bitrateKbps > 0) append(" • ${telemetry.bitrateKbps} kbps")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 2.dp)
-            )
+            if (showTelemetryHud) {
+                Text(
+                    text = buildString {
+                        if (telemetry.resolution.isNotBlank()) append(telemetry.resolution) else append(streamQuality.name)
+                        if (telemetry.fps > 0f) append(" • ${"%.0f".format(telemetry.fps)}fps")
+                        if (telemetry.bitrateKbps > 0) append(" • ${telemetry.bitrateKbps} kbps")
+                        if (isAutoTracking) append(" • TRACK")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isAutoTracking) SignalEmerald else Color.White.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 2.dp)
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = {

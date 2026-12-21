@@ -36,6 +36,12 @@ enum class ConnectionType(val labelVi: String) {
     DDNS("DDNS")
 }
 
+enum class PtzProtocol(val labelVi: String) {
+    AUTO("Tự động (ONVIF / VAPIX)"),
+    ONVIF("ONVIF PTZ"),
+    VAPIX("Axis VAPIX")
+}
+
 data class CameraDevice(
     val id: Long = 0,
     val name: String,
@@ -51,6 +57,9 @@ data class CameraDevice(
     val onvifServiceUrl: String = "",
     val ptzServiceUrl: String = "",
     val imagingServiceUrl: String = "",
+    val ptzProtocol: PtzProtocol = PtzProtocol.AUTO,
+    val vapixBaseUrl: String = "",
+    val vapixChannel: Int = 1,
     val mainProfileToken: String = "",
     val subProfileToken: String = "",
     val videoSourceToken: String = "",

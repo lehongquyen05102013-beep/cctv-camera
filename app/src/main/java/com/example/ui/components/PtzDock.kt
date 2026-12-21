@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -81,6 +82,7 @@ fun PtzHoldSurface(
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     pressedColor: Color = TelemetryCyan.copy(alpha = 0.35f),
     border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    minPulseMs: Long = 180L,
     content: @Composable () -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
@@ -95,7 +97,7 @@ fun PtzHoldSurface(
                 contentDescription = contentDescriptionText
                 role = Role.Button
             }
-            .pointerInput(onPressStart, onPressEnd) {
+            .pointerInput(onPressStart, onPressEnd, minPulseMs) {
                 detectTapGestures(
                     onPress = {
                         val startedAt = System.currentTimeMillis()
@@ -105,8 +107,8 @@ fun PtzHoldSurface(
                             tryAwaitRelease()
                         } finally {
                             val elapsed = System.currentTimeMillis() - startedAt
-                            if (elapsed < 180L) {
-                                delay(180L - elapsed)
+                            if (elapsed < minPulseMs) {
+                                delay(minPulseMs - elapsed)
                             }
                             pressed = false
                             onPressEnd()
@@ -131,6 +133,9 @@ fun LivePtzDock(
     presets: List<PtzPresetEntity>,
     ptzSpeed: Float,
     ptzFeedback: String?,
+    isAutoTracking: Boolean = false,
+    trackingStatus: String? = null,
+    minPulseMs: Long = 180L,
     onMove: (pan: Float, tilt: Float, zoom: Float) -> Unit,
     onStop: () -> Unit,
     onFocus: (speed: Float) -> Unit,
@@ -138,6 +143,8 @@ fun LivePtzDock(
     onHome: (saveAsHome: Boolean) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onRefreshOnvif: () -> Unit,
+    onRefreshVapix: () -> Unit = {},
+    onToggleAutoTracking: (Boolean) -> Unit = {},
     onGotoPreset: (PtzPresetEntity) -> Unit,
     onSavePreset: (String) -> Unit,
     onClose: () -> Unit,
@@ -195,15 +202,17 @@ fun LivePtzDock(
                             overflow = TextOverflow.Ellipsis
                         )
                         val subtitle = when {
+                            isAutoTracking && !trackingStatus.isNullOrBlank() -> trackingStatus
                             !ptzFeedback.isNullOrBlank() -> ptzFeedback
-                            camera.ptzServiceUrl.isBlank() -> "Chưa có PTZ URL • bấm Đọc ONVIF"
-                            else -> "Nhấn giữ để xoay • thả để dừng"
+                            camera.ptzServiceUrl.isBlank() && camera.vapixBaseUrl.isBlank() ->
+                                "Chưa có PTZ URL • bấm ONVIF/VAPIX"
+                            else -> "Giao thức: ${camera.ptzProtocol.name} • Nhấn giữ để xoay"
                         }
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
-                                camera.ptzServiceUrl.isBlank() && ptzFeedback.isNullOrBlank() -> CautionAmber
+                                camera.ptzServiceUrl.isBlank() && camera.vapixBaseUrl.isBlank() && ptzFeedback.isNullOrBlank() -> CautionAmber
                                 else -> TelemetryCyan
                             },
                             maxLines = 2,
@@ -249,6 +258,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Xoay lên trái",
                             testTagName = "live_ptz_up_left",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Text("↖", style = MaterialTheme.typography.titleMedium, color = TelemetryCyan)
@@ -258,6 +268,7 @@ fun LivePtzDock(
                             onPressEnd = onStop,
                             contentDescriptionText = "Xoay lên",
                             testTagName = "live_ptz_up",
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Icon(Icons.Default.KeyboardArrowUp, null, tint = TelemetryCyan)
@@ -268,6 +279,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Xoay lên phải",
                             testTagName = "live_ptz_up_right",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Text("↗", style = MaterialTheme.typography.titleMedium, color = TelemetryCyan)
@@ -279,6 +291,7 @@ fun LivePtzDock(
                             onPressEnd = onStop,
                             contentDescriptionText = "Xoay trái",
                             testTagName = "live_ptz_left",
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, tint = TelemetryCyan)
@@ -304,6 +317,7 @@ fun LivePtzDock(
                             onPressEnd = onStop,
                             contentDescriptionText = "Xoay phải",
                             testTagName = "live_ptz_right",
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = TelemetryCyan)
@@ -316,6 +330,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Xoay xuống trái",
                             testTagName = "live_ptz_down_left",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Text("↙", style = MaterialTheme.typography.titleMedium, color = TelemetryCyan)
@@ -325,6 +340,7 @@ fun LivePtzDock(
                             onPressEnd = onStop,
                             contentDescriptionText = "Xoay xuống",
                             testTagName = "live_ptz_down",
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Icon(Icons.Default.KeyboardArrowDown, null, tint = TelemetryCyan)
@@ -335,6 +351,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Xoay xuống phải",
                             testTagName = "live_ptz_down_right",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier.size(padSize)
                         ) {
                             Text("↘", style = MaterialTheme.typography.titleMedium, color = TelemetryCyan)
@@ -355,6 +372,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Zoom vào",
                             testTagName = "live_ptz_zoom_in",
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -371,6 +389,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Zoom ra",
                             testTagName = "live_ptz_zoom_out",
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -391,6 +410,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Lấy nét gần",
                             testTagName = "live_ptz_focus_near",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -407,6 +427,7 @@ fun LivePtzDock(
                             contentDescriptionText = "Lấy nét xa",
                             testTagName = "live_ptz_focus_far",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            minPulseMs = minPulseMs,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -453,7 +474,7 @@ fun LivePtzDock(
                 }
             }
 
-            // Quick Preset bar
+            // Quick Action & Preset bar (Autotracking + VAPIX + ONVIF + Presets)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -461,6 +482,21 @@ fun LivePtzDock(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                FilterChip(
+                    selected = isAutoTracking,
+                    onClick = { onToggleAutoTracking(!isAutoTracking) },
+                    leadingIcon = {
+                        Icon(Icons.Default.TrackChanges, null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(if (isAutoTracking) "Tracking: BẬT" else "Autotracking") },
+                    modifier = Modifier.testTag("live_ptz_autotracking_chip")
+                )
+                FilterChip(
+                    selected = camera.ptzProtocol.name == "VAPIX",
+                    onClick = onRefreshVapix,
+                    label = { Text("VAPIX") },
+                    modifier = Modifier.testTag("live_ptz_vapix_chip")
+                )
                 FilterChip(
                     selected = false,
                     onClick = { showSavePreset = true },
