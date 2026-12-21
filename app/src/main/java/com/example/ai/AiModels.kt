@@ -4,7 +4,8 @@ import kotlin.math.abs
 
 enum class DetectionSource(val labelVi: String) {
     YOLO_ONNX("YOLO ONNX"),
-    MOTION_BLOB("Chuyển động")
+    MOTION_BLOB("Chuyển động"),
+    SUPER_AI_FUSION("Siêu AI + YOLO")
 }
 
 enum class TargetCategory(val labelVi: String, val code: String) {
@@ -235,7 +236,11 @@ data class AiRuntimeStats(
     val thermalThrottled: Boolean = false,
     val effectiveIntervalMs: Long = 250L,
     val effectiveInputSize: Int = 320,
-    val lastError: String = ""
+    val lastError: String = "",
+    val superAiActive: Boolean = false,
+    val superAiStatus: String = "",
+    val superAiThreatLevel: String = "NONE",
+    val superAiLastError: String = ""
 )
 
 data class AiFrameOutput(

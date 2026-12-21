@@ -16,9 +16,11 @@ import kotlin.math.min
 /**
  * Real on-device YOLO object detector powered by ONNX Runtime Mobile.
  * Supports:
- *  - YOLOv8 / YOLOv11 transposed output: [1, 4 + numClasses, numBoxes]
+ *  - YOLOv8 / YOLOv11 transposed output: [1, 4 + numClasses, numBoxes] (up to 512 classes)
  *  - YOLOv5 / YOLOv7 output:            [1, numBoxes, 5 + numClasses] (objectness * class prob)
  *  - End-to-end NMS-free YOLO output:   [1, numBoxes, 6] (x1, y1, x2, y2, score, classId)
+ *  - NCHW [1, 3, H, W] and NHWC [1, H, W, 3] inputs, plus hardware bitmap copy safety
+ *  - Batch-level coordinate-scale detection (normalized [0..1] vs pixel [0..targetSize])
  */
 class YoloOnnxDetector : AutoCloseable {
     private var env: OrtEnvironment? = null
@@ -26,6 +28,7 @@ class YoloOnnxDetector : AutoCloseable {
     private var inputName: String = ""
     private var modelInputSize: Int = 640
     private var isDynamicShape: Boolean = false
+    private var isNhwcInput: Boolean = false
     private var loadedPath: String = ""
     private var loadedUseNnapi: Boolean = false
     private var lastErrorMessage: String = ""
@@ -33,9 +36,8 @@ class YoloOnnxDetector : AutoCloseable {
     // Reusable letterbox canvas & buffers to avoid GC churn per frame
     private var letterboxBitmap: Bitmap? = null
     private var letterboxPixels: IntArray? = null
-    private var chwArray: FloatArray? = null
+    private var inputFloatArray: FloatArray? = null
     private var cachedBufferSize: Int = 0
-    private val filterPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
 
     val isLoaded: Boolean get() = session != null
     val activeModelPath: String get() = loadedPath
@@ -46,6 +48,7 @@ class YoloOnnxDetector : AutoCloseable {
     fun ensureLoaded(modelPath: String, useNnapi: Boolean): Boolean {
         if (modelPath.isBlank()) {
             close()
+            lastErrorMessage = ""
             return false
         }
         val file = File(modelPath)
@@ -73,8 +76,10 @@ class YoloOnnxDetector : AutoCloseable {
                 ?: throw IllegalStateException("Model ONNX không có đầu vào tensor.")
             val tensorInfo = firstInput.value.info as? TensorInfo
             val shape = tensorInfo?.shape ?: longArrayOf(1, 3, 640, 640)
-            val hDim = if (shape.size >= 4) shape[2] else 640L
-            val wDim = if (shape.size >= 4) shape[3] else 640L
+            val nhwc = shape.size >= 4 && shape[3] == 3L && shape[1] != 3L
+            val hDim = if (shape.size >= 4) (if (nhwc) shape[1] else shape[2]) else 640L
+            val wDim = if (shape.size >= 4) (if (nhwc) shape[2] else shape[3]) else 640L
+            isNhwcInput = nhwc
             isDynamicShape = hDim <= 0L || wDim <= 0L
             modelInputSize = when {
                 hDim > 0L -> hDim.toInt().coerceIn(160, 1280)
@@ -112,11 +117,17 @@ class YoloOnnxDetector : AutoCloseable {
         ensureBuffers(targetSize)
         val lbBmp = letterboxBitmap ?: return emptyList()
         val pixels = letterboxPixels ?: return emptyList()
-        val chw = chwArray ?: return emptyList()
+        val tensorData = inputFloatArray ?: return emptyList()
 
-        // Letterbox resize preserving aspect ratio with bilinear filtering for distant targets
-        val srcW = bitmap.width.toFloat().coerceAtLeast(1f)
-        val srcH = bitmap.height.toFloat().coerceAtLeast(1f)
+        // Guard against HARDWARE bitmaps which throw inside Canvas.drawBitmap
+        val softBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+
+        val srcW = softBmp.width.toFloat().coerceAtLeast(1f)
+        val srcH = softBmp.height.toFloat().coerceAtLeast(1f)
         val scale = min(targetSize / srcW, targetSize / srcH)
         val newW = srcW * scale
         val newH = srcH * scale
@@ -125,27 +136,43 @@ class YoloOnnxDetector : AutoCloseable {
 
         val canvas = Canvas(lbBmp)
         canvas.drawColor(Color.rgb(114, 114, 114))
-        canvas.drawBitmap(bitmap, null, RectF(padX, padY, padX + newW, padY + newH), filterPaint)
+        canvas.drawBitmap(softBmp, null, RectF(padX, padY, padX + newW, padY + newH), null)
+        if (softBmp !== bitmap && !softBmp.isRecycled) {
+            softBmp.recycle()
+        }
 
         lbBmp.getPixels(pixels, 0, targetSize, 0, 0, targetSize, targetSize)
         val planeSize = targetSize * targetSize
         val inv255 = 1f / 255f
-        for (i in 0 until planeSize) {
-            val c = pixels[i]
-            chw[i] = ((c shr 16) and 0xFF) * inv255
-            chw[planeSize + i] = ((c shr 8) and 0xFF) * inv255
-            chw[planeSize * 2 + i] = (c and 0xFF) * inv255
+        if (isNhwcInput) {
+            for (i in 0 until planeSize) {
+                val c = pixels[i]
+                val base = i * 3
+                tensorData[base] = ((c shr 16) and 0xFF) * inv255
+                tensorData[base + 1] = ((c shr 8) and 0xFF) * inv255
+                tensorData[base + 2] = (c and 0xFF) * inv255
+            }
+        } else {
+            for (i in 0 until planeSize) {
+                val c = pixels[i]
+                tensorData[i] = ((c shr 16) and 0xFF) * inv255
+                tensorData[planeSize + i] = ((c shr 8) and 0xFF) * inv255
+                tensorData[planeSize * 2 + i] = (c and 0xFF) * inv255
+            }
         }
 
-        val tensorShape = longArrayOf(1L, 3L, targetSize.toLong(), targetSize.toLong())
-        val rawDetections = mutableListOf<Detection>()
-        // Keep low-conf pool for ByteTrack stage-2 occlusion/distant recovery
-        val lowGate = (minConfidence * 0.45f).coerceIn(0.08f, 0.30f)
+        val tensorShape = if (isNhwcInput) {
+            longArrayOf(1L, targetSize.toLong(), targetSize.toLong(), 3L)
+        } else {
+            longArrayOf(1L, 3L, targetSize.toLong(), targetSize.toLong())
+        }
+        val rawDetections = ArrayList<Detection>(32)
+        val lowGate = (minConfidence * 0.45f).coerceIn(0.12f, 0.35f) // keeps low-conf pool for ByteTrack stage-2
 
         var inputTensor: OnnxTensor? = null
         var results: OrtSession.Result? = null
         try {
-            inputTensor = OnnxTensor.createTensor(activeEnv, FloatBuffer.wrap(chw), tensorShape)
+            inputTensor = OnnxTensor.createTensor(activeEnv, FloatBuffer.wrap(tensorData), tensorShape)
             results = activeSession.run(mapOf(inputName to inputTensor))
             val outVal = results.get(0).value
             parseOutput(
@@ -169,7 +196,7 @@ class YoloOnnxDetector : AutoCloseable {
             runCatching { inputTensor?.close() }
         }
 
-        return applyClassAwareNms(rawDetections, iouThreshold = 0.50f, maxDetections = 60)
+        return applyClassAwareNms(rawDetections, iouThreshold = 0.45f, maxDetections = 48)
     }
 
     private fun parseOutput(
@@ -191,47 +218,49 @@ class YoloOnnxDetector : AutoCloseable {
 
         val dim1 = first.size
         val dim2 = row0.size
-
-        val filterByClass = allowedCategories.isNotEmpty() && allowedCategories.size < TargetCategory.entries.size
-        val minArea = 0.00020f
+        if (dim2 <= 0) return
 
         // Layout A: End-to-end NMS-free YOLO [1, N, 6] => (x1, y1, x2, y2, score, classId)
         if (dim2 == 6) {
+            var maxCoord = 0f
             for (i in 0 until dim1) {
                 val r = first[i] as? FloatArray ?: continue
+                if (r.size < 6) continue
+                maxCoord = max(maxCoord, max(r[2], r[3]))
+            }
+            val factor = if (maxCoord <= 2.0f) targetSize else 1f
+            for (i in 0 until dim1) {
+                val r = first[i] as? FloatArray ?: continue
+                if (r.size < 6) continue
                 val score = r[4]
                 if (score < lowGate) continue
                 val clsId = r[5].toInt()
                 val info = CocoLabels.lookup(clsId)
-                if (filterByClass && info.category.code !in allowedCategories) continue
-                val box = unletterboxCorners(r[0], r[1], r[2], r[3], targetSize, padX, padY, scale, srcW, srcH)
-                if (box.area >= minArea) {
+                if (allowedCategories.isNotEmpty() && info.category.code !in allowedCategories) continue
+                val box = unletterboxCorners(r[0] * factor, r[1] * factor, r[2] * factor, r[3] * factor, padX, padY, scale, srcW, srcH)
+                if (box.area >= 0.0005f) {
                     out.add(Detection(box, clsId, info.labelVi, info.labelEn, info.category, score.coerceIn(0f, 1f), DetectionSource.YOLO_ONNX))
                 }
             }
             return
         }
 
-        // Layout B: YOLOv8 / YOLOv11 transposed [1, 4 + C, N]
-        if (dim1 in 5..120 && dim2 > dim1) {
+        // Layout B: YOLOv8 / YOLOv11 transposed [1, 4 + C, N] (up to 512 classes)
+        if (dim1 in 5..516 && dim2 > dim1) {
             val numClasses = dim1 - 4
             val numAnchors = dim2
-            val cxRow = first[0] as FloatArray
-            val cyRow = first[1] as FloatArray
-            val wRow = first[2] as FloatArray
-            val hRow = first[3] as FloatArray
-            // Pre-compute class rows & active class indices once per frame instead of 8,400x
-            val activeClassIds = (0 until numClasses).filter { c ->
-                !filterByClass || CocoLabels.lookup(c).category.code in allowedCategories
-            }.toIntArray()
-            if (activeClassIds.isEmpty()) return
-            val classRows = Array(numClasses) { c -> first[4 + c] as FloatArray }
+            val cxRow = first[0] as? FloatArray ?: return
+            val cyRow = first[1] as? FloatArray ?: return
+            val wRow = first[2] as? FloatArray ?: return
+            val hRow = first[3] as? FloatArray ?: return
+            val factor = detectCenterScaleFactor(cxRow, cyRow, wRow, hRow, numAnchors, targetSize)
 
             for (a in 0 until numAnchors) {
                 var bestCls = -1
                 var bestScore = lowGate
-                for (c in activeClassIds) {
-                    val sc = classRows[c][a]
+                for (c in 0 until numClasses) {
+                    val clsRow = first[4 + c] as? FloatArray ?: continue
+                    val sc = clsRow[a]
                     if (sc > bestScore) {
                         bestScore = sc
                         bestCls = c
@@ -239,8 +268,12 @@ class YoloOnnxDetector : AutoCloseable {
                 }
                 if (bestCls < 0) continue
                 val info = CocoLabels.lookup(bestCls)
-                val box = unletterboxCenter(cxRow[a], cyRow[a], wRow[a], hRow[a], targetSize, padX, padY, scale, srcW, srcH)
-                if (box.area >= minArea) {
+                if (allowedCategories.isNotEmpty() && info.category.code !in allowedCategories) continue
+                val box = unletterboxCenter(
+                    cxRow[a] * factor, cyRow[a] * factor, wRow[a] * factor, hRow[a] * factor,
+                    padX, padY, scale, srcW, srcH
+                )
+                if (box.area >= 0.0005f) {
                     out.add(Detection(box, bestCls, info.labelVi, info.labelEn, info.category, bestScore.coerceIn(0f, 1f), DetectionSource.YOLO_ONNX))
                 }
             }
@@ -250,18 +283,23 @@ class YoloOnnxDetector : AutoCloseable {
         // Layout C: YOLOv5 / YOLOv7 [1, N, 5 + C] (obj * classProb)
         if (dim2 >= 6) {
             val numClasses = dim2 - 5
-            val activeClassIds = (0 until numClasses).filter { c ->
-                !filterByClass || CocoLabels.lookup(c).category.code in allowedCategories
-            }.toIntArray()
-            if (activeClassIds.isEmpty()) return
+            var maxCoord = 0f
+            val sampleLimit = min(dim1, 256)
+            for (i in 0 until sampleLimit) {
+                val r = first[i] as? FloatArray ?: continue
+                if (r.size < 4) continue
+                maxCoord = max(maxCoord, max(max(r[0], r[1]), max(r[2], r[3])))
+            }
+            val factor = if (maxCoord <= 2.0f) targetSize else 1f
 
             for (i in 0 until dim1) {
                 val r = first[i] as? FloatArray ?: continue
+                if (r.size < dim2) continue
                 val obj = r[4]
                 if (obj < lowGate) continue
                 var bestCls = -1
                 var bestProb = 0f
-                for (c in activeClassIds) {
+                for (c in 0 until numClasses) {
                     val p = r[5 + c]
                     if (p > bestProb) {
                         bestProb = p
@@ -271,32 +309,48 @@ class YoloOnnxDetector : AutoCloseable {
                 val score = obj * bestProb
                 if (bestCls < 0 || score < lowGate) continue
                 val info = CocoLabels.lookup(bestCls)
-                val box = unletterboxCenter(r[0], r[1], r[2], r[3], targetSize, padX, padY, scale, srcW, srcH)
-                if (box.area >= minArea) {
+                if (allowedCategories.isNotEmpty() && info.category.code !in allowedCategories) continue
+                val box = unletterboxCenter(
+                    r[0] * factor, r[1] * factor, r[2] * factor, r[3] * factor,
+                    padX, padY, scale, srcW, srcH
+                )
+                if (box.area >= 0.0005f) {
                     out.add(Detection(box, bestCls, info.labelVi, info.labelEn, info.category, score.coerceIn(0f, 1f), DetectionSource.YOLO_ONNX))
                 }
             }
         }
     }
 
+    private fun detectCenterScaleFactor(
+        cxRow: FloatArray,
+        cyRow: FloatArray,
+        wRow: FloatArray,
+        hRow: FloatArray,
+        numAnchors: Int,
+        targetSize: Float
+    ): Float {
+        var maxCoord = 0f
+        val step = max(1, numAnchors / 128)
+        var i = 0
+        while (i < numAnchors) {
+            maxCoord = max(maxCoord, max(max(cxRow[i], cyRow[i]), max(wRow[i], hRow[i])))
+            if (maxCoord > 2.0f) return 1f
+            i += step
+        }
+        return targetSize
+    }
+
     private fun unletterboxCenter(
-        cxRaw: Float,
-        cyRaw: Float,
-        wRaw: Float,
-        hRaw: Float,
-        targetSize: Float,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
         padX: Float,
         padY: Float,
         scale: Float,
         srcW: Float,
         srcH: Float
     ): NormBox {
-        // Support models that output normalized [0..1] OR pixel [0..targetSize]
-        val factor = if (wRaw <= 1.5f && hRaw <= 1.5f && cxRaw <= 1.5f && cyRaw <= 1.5f) targetSize else 1f
-        val cx = cxRaw * factor
-        val cy = cyRaw * factor
-        val w = wRaw * factor
-        val h = hRaw * factor
         val x1 = ((cx - w * 0.5f) - padX) / scale / srcW
         val y1 = ((cy - h * 0.5f) - padY) / scale / srcH
         val x2 = ((cx + w * 0.5f) - padX) / scale / srcW
@@ -305,22 +359,20 @@ class YoloOnnxDetector : AutoCloseable {
     }
 
     private fun unletterboxCorners(
-        x1Raw: Float,
-        y1Raw: Float,
-        x2Raw: Float,
-        y2Raw: Float,
-        targetSize: Float,
+        x1Px: Float,
+        y1Px: Float,
+        x2Px: Float,
+        y2Px: Float,
         padX: Float,
         padY: Float,
         scale: Float,
         srcW: Float,
         srcH: Float
     ): NormBox {
-        val factor = if (x2Raw <= 1.5f && y2Raw <= 1.5f) targetSize else 1f
-        val x1 = (x1Raw * factor - padX) / scale / srcW
-        val y1 = (y1Raw * factor - padY) / scale / srcH
-        val x2 = (x2Raw * factor - padX) / scale / srcW
-        val y2 = (y2Raw * factor - padY) / scale / srcH
+        val x1 = (x1Px - padX) / scale / srcW
+        val y1 = (y1Px - padY) / scale / srcH
+        val x2 = (x2Px - padX) / scale / srcW
+        val y2 = (y2Px - padY) / scale / srcH
         return NormBox(x1, y1, x2, y2).clamped()
     }
 
@@ -354,7 +406,7 @@ class YoloOnnxDetector : AutoCloseable {
         letterboxBitmap?.recycle()
         letterboxBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         letterboxPixels = IntArray(size * size)
-        chwArray = FloatArray(3 * size * size)
+        inputFloatArray = FloatArray(3 * size * size)
         cachedBufferSize = size
     }
 
@@ -365,10 +417,11 @@ class YoloOnnxDetector : AutoCloseable {
         // Do not close OrtEnvironment globally as ONNX Runtime recommends singleton reuse
         loadedPath = ""
         loadedUseNnapi = false
+        isNhwcInput = false
         letterboxBitmap?.recycle()
         letterboxBitmap = null
         letterboxPixels = null
-        chwArray = null
+        inputFloatArray = null
         cachedBufferSize = 0
     }
 }

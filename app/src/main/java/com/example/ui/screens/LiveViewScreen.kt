@@ -721,7 +721,15 @@ private fun LiveCameraTile(
                 val sampleH = (vh * scale).toInt().coerceIn(64, maxEdge)
                 val bmp = tv.getBitmap(sampleW, sampleH)
                 if (bmp != null) {
-                    val out = aiController.processFrame(bmp, cfg, camSupportsPtz)
+                    val out = aiController.processFrame(
+                        bitmap = bmp,
+                        config = cfg,
+                        cameraSupportsPtz = camSupportsPtz,
+                        cameraName = camera.name,
+                        onSuperAiFusion = { fusion ->
+                            viewModel.reportSuperAiFusion(camera.id, camera.name, fusion)
+                        }
+                    )
                     bmp.recycle()
                     if (out != null) {
                         lastAiOutput = out

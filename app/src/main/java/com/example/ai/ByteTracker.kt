@@ -40,6 +40,8 @@ class ByteTracker(
         var age: Int = 1
         var timeSinceUpdate: Int = 0
         var confirmedEmitted: Boolean = false
+        var suppressedFalsePositive: Boolean = false
+        var superAiVerified: Boolean = false
 
         fun predict() {
             cx = (cx + vx).coerceIn(0f, 1f)
@@ -87,15 +89,16 @@ class ByteTracker(
             vw = vw * (1f - beta) + dw * beta
             vh = vh * (1f - beta) + dh * beta
 
-            // Preserve more specific YOLO label when confidence is strong
-            if (det.confidence >= confidence * 0.8f || source == DetectionSource.MOTION_BLOB) {
+            // Preserve Gemini Super AI or strong YOLO semantic label over transient MotionBlob labels
+            val keepStrongSemantic = source == DetectionSource.SUPER_AI_FUSION && det.source == DetectionSource.MOTION_BLOB
+            if (!keepStrongSemantic && (det.confidence >= confidence * 0.8f || source == DetectionSource.MOTION_BLOB)) {
                 classId = det.classId
                 labelVi = det.labelVi
                 labelEn = det.labelEn
                 category = det.category
                 source = det.source
             }
-            confidence = det.confidence
+            confidence = if (keepStrongSemantic) max(confidence * 0.96f, det.confidence) else det.confidence
             state = TrackState.TRACKED
             hits++
             timeSinceUpdate = 0
@@ -165,10 +168,13 @@ class ByteTracker(
             tracks[trackIdx].update(highDets[detIdx])
         }
 
-        // Stage 2: match remaining TRACKED (not LOST) tracks with low-confidence detections
-        val remainingTracked = unmatchedPool1.filter { tracks[it].state == TrackState.TRACKED }
+        // Stage 2: match remaining TRACKED and freshly LOST (<=2 frames) tracks with low-confidence detections
+        val remainingPool = unmatchedPool1.filter { idx ->
+            tracks[idx].state == TrackState.TRACKED ||
+                (tracks[idx].state == TrackState.LOST && tracks[idx].timeSinceUpdate <= 2)
+        }
         val (matches2, unmatchedTracked2, _) = matchLinear(
-            trackIndices = remainingTracked,
+            trackIndices = remainingPool,
             detections = lowDets,
             iouThreshold = secondStageIouThreshold
         )
@@ -193,6 +199,7 @@ class ByteTracker(
         val newlyConfirmed = mutableListOf<TrackedObject>()
         val snapConfirmScore = max(0.45f, effHigh + 0.08f)
         val visibleTracks = tracks.filter {
+            if (it.suppressedFalsePositive) return@filter false
             val isConfirmedNow = it.hits >= minHitsToConfirm ||
                 instantConfirm ||
                 it.confidence >= snapConfirmScore ||
@@ -226,6 +233,28 @@ class ByteTracker(
             }
 
         return outputTracks to newlyConfirmed
+    }
+
+    /**
+     * Applies semantic verdicts returned asynchronously by Super AI (Gemini) onto live ByteTrack IDs.
+     * Upgrades labels/categories, boosts verified detections, and suppresses confirmed false positives.
+     */
+    fun applySemanticRefinement(verdicts: List<SuperAiTrackVerdict>) {
+        if (verdicts.isEmpty()) return
+        val byId = verdicts.associateBy { it.trackId }
+        tracks.forEach { tr ->
+            val v = byId[tr.trackId] ?: return@forEach
+            if (v.isFalsePositive && v.confidence >= 0.55f) {
+                tr.suppressedFalsePositive = true
+                return@forEach
+            }
+            tr.suppressedFalsePositive = false
+            tr.labelVi = v.labelVi
+            tr.category = v.category
+            tr.confidence = max(tr.confidence * 0.45f + v.confidence * 0.55f, v.confidence * 0.85f).coerceIn(0f, 1f)
+            tr.source = DetectionSource.SUPER_AI_FUSION
+            tr.superAiVerified = true
+        }
     }
 
     fun reset() {
@@ -264,7 +293,7 @@ class ByteTracker(
                 val det = detections[c]
                 val sameCategory = tr.category == det.category
                 val baseIou = predBox.iou(det.box)
-                if (baseIou > 0f && sameCategory) {
+                if (baseIou >= iouThreshold * 0.5f && sameCategory) {
                     (baseIou + 0.05f).coerceAtMost(1f)
                 } else if (baseIou < iouThreshold && sameCategory) {
                     // Rescue fast-moving targets whose box jumped between frames

@@ -444,6 +444,10 @@ object VapixPtzClient {
                 val challenges = resp.headers("WWW-Authenticate")
                 val digestHeader = challenges.firstOrNull { it.startsWith("Digest ", ignoreCase = true) }
                 if (digestHeader != null) {
+                    val digestParams = parseDigestParams(digestHeader)
+                    if (digestParams["stale"].equals("true", ignoreCase = true)) {
+                        digestNonceCounts.remove(hostKey)
+                    }
                     val authValue = buildDigestHeader(
                         challenge = digestHeader,
                         method = "GET",
@@ -463,6 +467,10 @@ object VapixPtzClient {
                             if (retryResp.isSuccessful) {
                                 authCache[hostKey] = "DIGEST"
                                 return@runCatching retryBody
+                            }
+                            if (retryResp.code == 401) {
+                                digestNonceCounts.remove(hostKey)
+                                authCache.remove(hostKey)
                             }
                             throw IllegalStateException("VAPIX HTTP ${retryResp.code}: ${retryBody.take(100).ifBlank { "Sai tài khoản/mật khẩu" }}")
                         }
@@ -509,18 +517,20 @@ object VapixPtzClient {
         val nc = String.format(Locale.US, "%08x", ncInt)
 
         val useAuthQop = qopRaw.split(",").map { it.trim() }.any { it.equals("auth", ignoreCase = true) }
+        val hashAlg = if (algorithm.startsWith("SHA-256", ignoreCase = true)) "SHA-256" else "MD5"
+        val isSess = algorithm.endsWith("-sess", ignoreCase = true)
 
-        val ha1Base = md5Hex("$username:$realm:$password")
-        val ha1 = if (algorithm.equals("MD5-sess", ignoreCase = true)) {
-            md5Hex("$ha1Base:$nonce:$cnonce")
+        val ha1Base = hashHex("$username:$realm:$password", hashAlg)
+        val ha1 = if (isSess) {
+            hashHex("$ha1Base:$nonce:$cnonce", hashAlg)
         } else {
             ha1Base
         }
-        val ha2 = md5Hex("$method:$uriPath")
+        val ha2 = hashHex("$method:$uriPath", hashAlg)
         val response = if (useAuthQop) {
-            md5Hex("$ha1:$nonce:$nc:$cnonce:auth:$ha2")
+            hashHex("$ha1:$nonce:$nc:$cnonce:auth:$ha2", hashAlg)
         } else {
-            md5Hex("$ha1:$nonce:$ha2")
+            hashHex("$ha1:$nonce:$ha2", hashAlg)
         }
 
         return buildString {
@@ -551,16 +561,16 @@ object VapixPtzClient {
         return result
     }
 
-    private fun md5Hex(input: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+    private fun hashHex(input: String, algorithm: String): String {
+        val digest = MessageDigest.getInstance(algorithm).digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun extractParam(body: String, key: String): String {
+        val prefix = Regex("^\\s*${Regex.escape(key)}\\s*=\\s*(.*)$", RegexOption.IGNORE_CASE)
         return body.lineSequence()
-            .firstOrNull { it.trim().startsWith("$key=", ignoreCase = true) }
-            ?.substringAfter("=")
-            ?.trim()
+            .mapNotNull { line -> prefix.find(line)?.groupValues?.getOrNull(1)?.trim() }
+            .firstOrNull()
             .orEmpty()
     }
 }

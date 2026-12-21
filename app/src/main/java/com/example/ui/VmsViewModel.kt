@@ -6,6 +6,8 @@ import android.view.TextureView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiRuntimeStats
+import com.example.ai.DetectionSource
+import com.example.ai.SuperAiFusionResult
 import com.example.ai.TrackedObject
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.VmsAnalyticsSummary
@@ -50,6 +52,7 @@ import com.example.rtsp.RtspProbeResult
 import com.example.security.PinCrypto
 import com.example.security.UrlValidator
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,6 +62,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 
 enum class VmsRoute(val route: String) {
@@ -182,9 +187,11 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     private val _latestAiStats = MutableStateFlow(AiRuntimeStats())
     val latestAiStats: StateFlow<AiRuntimeStats> = _latestAiStats.asStateFlow()
     private var lastAiPtzCommandAtMs = 0L
+    private val lastSuperAiAlertByCam = ConcurrentHashMap<Long, Long>()
 
     // Watchdog / storage alert cooldown
     private var lastLowStorageAlertAt = 0L
+    private var watchdogCursor = 0
     private var watchdogJob: Job? = null
     private var rotationJob: Job? = null
 
@@ -222,6 +229,11 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppPaused() {
         lastBackgroundAtMs = System.currentTimeMillis()
+        // Safety: stop any in-flight auto-tracking pulse when app leaves foreground
+        _autoTrackingCameraId.value?.let { camId ->
+            trackingPulseJob?.cancel()
+            ptzStop(camId)
+        }
     }
 
     fun onAppResumed() {
@@ -814,6 +826,58 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         _latestAiStats.value = stats
     }
 
+    fun reportSuperAiFusion(cameraId: Long, cameraName: String, fusion: SuperAiFusionResult) {
+        val verified = fusion.verdicts.filter { !it.isFalsePositive }
+        val threatLabel = when (fusion.threatLevel) {
+            "HIGH" -> "Cảnh báo cao"
+            "MEDIUM" -> "Chú ý"
+            "LOW" -> "Bình thường"
+            else -> ""
+        }
+        val summaryLine = buildString {
+            append("Siêu AI")
+            if (threatLabel.isNotBlank()) append(" [$threatLabel]")
+            append(": ")
+            append(fusion.sceneSummaryVi.ifBlank { "Đã thẩm định ${verified.size} mục tiêu" })
+        }
+        _trackingStatusText.value = summaryLine
+
+        viewModelScope.launch {
+            verified.take(4).forEach { v ->
+                repository.logAiDetection(
+                    cameraId = cameraId,
+                    cameraName = cameraName,
+                    trackId = v.trackId,
+                    classLabel = v.labelVi,
+                    categoryGroup = v.category.code,
+                    confidence = v.confidence,
+                    source = DetectionSource.SUPER_AI_FUSION.name,
+                    ptzTriggered = fusion.priorityTrackId == v.trackId && settings.value.aiPtzAutoTrackEnabled
+                )
+            }
+
+            if (fusion.threatLevel == "HIGH" || fusion.threatLevel == "MEDIUM") {
+                val now = System.currentTimeMillis()
+                val last = lastSuperAiAlertByCam[cameraId] ?: 0L
+                if (now - last >= 30_000L) {
+                    lastSuperAiAlertByCam[cameraId] = now
+                    val severity = if (fusion.threatLevel == "HIGH") AlertSeverity.CRITICAL else AlertSeverity.WARNING
+                    val topLabel = verified.firstOrNull { it.trackId == fusion.priorityTrackId }?.labelVi
+                        ?: verified.firstOrNull()?.labelVi
+                        ?: "Mục tiêu"
+                    raiseAlert(
+                        cameraId = cameraId,
+                        cameraName = cameraName,
+                        type = "SUPER_AI_DETECT",
+                        severity = severity,
+                        title = "Siêu AI phát hiện: $topLabel",
+                        message = "$cameraName • ${fusion.sceneSummaryVi}"
+                    )
+                }
+            }
+        }
+    }
+
     fun recordAiConfirmedDetections(
         cameraId: Long,
         cameraName: String,
@@ -858,13 +922,23 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
             }
             val proto = effectiveTrackingProtocol(rawCam)
             val pulseMs = s.ptzPulseMs.toLong().coerceIn(90L, 600L)
-            val moved = executeDualMove(rawCam, pan, tilt, 0f, preferredOverride = proto)
-            moved.onSuccess { label ->
-                _trackingStatusText.value = "Bám mục tiêu ($label): pan=${"%.2f".format(pan)} tilt=${"%.2f".format(tilt)}"
-                delay(pulseMs)
-                executeDualStop(rawCam, preferredOverride = proto)
-            }.onFailure { err ->
-                _trackingStatusText.value = "Autotracking lỗi: ${err.message}"
+            var didMove = false
+            try {
+                val moved = executeDualMove(rawCam, pan, tilt, 0f, preferredOverride = proto)
+                moved.onSuccess { label ->
+                    didMove = true
+                    _trackingStatusText.value = "Bám mục tiêu ($label): pan=${"%.2f".format(pan)} tilt=${"%.2f".format(tilt)}"
+                    delay(pulseMs)
+                }.onFailure { err ->
+                    _trackingStatusText.value = "Autotracking lỗi: ${err.message}"
+                }
+            } finally {
+                // Guarantee stop command fires even if coroutine is cancelled mid-pulse
+                if (didMove) {
+                    withContext(NonCancellable) {
+                        executeDualStop(rawCam, preferredOverride = proto)
+                    }
+                }
             }
         }
     }
@@ -1547,9 +1621,15 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
                         message = "Chỉ còn $freeMb MB trống (ngưỡng cảnh báo ${s.storageWarnThresholdMb} MB)."
                     )
                 }
-                val list = repository.getAllCamerasOnce()
-                list.filter { it.autoReconnect }.take(12).forEach { cam ->
-                    checkCameraNow(cam.id)
+                val reconnectable = repository.getAllCamerasOnce().filter { it.autoReconnect }
+                if (reconnectable.isNotEmpty()) {
+                    val batchSize = minOf(12, reconnectable.size)
+                    val start = watchdogCursor % reconnectable.size
+                    for (offset in 0 until batchSize) {
+                        val cam = reconnectable[(start + offset) % reconnectable.size]
+                        checkCameraNow(cam.id)
+                    }
+                    watchdogCursor = (start + batchSize) % reconnectable.size
                 }
                 delay(s.watchdogIntervalSeconds.coerceIn(10, 300) * 1000L)
             }
