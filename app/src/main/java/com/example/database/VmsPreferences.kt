@@ -41,7 +41,20 @@ data class VmsSettings(
     val ptzPulseMs: Int = 180,
     val keepScreenOnLive: Boolean = true,
     val showTelemetryHud: Boolean = true,
-    val autoReconnectOnError: Boolean = true
+    val autoReconnectOnError: Boolean = true,
+    // AI Auto Tracking (On-Device YOLO ONNX + ByteTrack)
+    val aiEnabled: Boolean = false,
+    val aiPtzAutoTrackEnabled: Boolean = false,
+    val aiPtzPermissionGranted: Boolean = false,
+    val aiMultiObjectTracking: Boolean = true,
+    val aiTargetClassesCsv: String = "PERSON,CAR,MOTORCYCLE,BICYCLE,VEHICLE_OTHER,ANIMAL",
+    val aiConfidenceThreshold: Float = 0.45f,
+    val aiAnalysisFps: Int = 4,
+    val aiInputSize: Int = 320,
+    val aiUseNnapi: Boolean = false,
+    val aiActiveModelPath: String = "",
+    val aiThermalThrottleEnabled: Boolean = true,
+    val aiControlZoneMargin: Float = 0.05f
 )
 
 class VmsPreferences(private val context: Context) {
@@ -75,6 +88,19 @@ class VmsPreferences(private val context: Context) {
         val KEEP_SCREEN_ON_LIVE = booleanPreferencesKey("keep_screen_on_live")
         val SHOW_TELEMETRY_HUD = booleanPreferencesKey("show_telemetry_hud")
         val AUTO_RECONNECT_ERROR = booleanPreferencesKey("auto_reconnect_error")
+
+        val AI_ENABLED = booleanPreferencesKey("ai_enabled")
+        val AI_PTZ_AUTO_TRACK = booleanPreferencesKey("ai_ptz_auto_track")
+        val AI_PTZ_PERMISSION = booleanPreferencesKey("ai_ptz_permission_granted")
+        val AI_MULTI_OBJECT = booleanPreferencesKey("ai_multi_object_tracking")
+        val AI_TARGET_CLASSES = stringPreferencesKey("ai_target_classes_csv")
+        val AI_CONFIDENCE = floatPreferencesKey("ai_confidence_threshold")
+        val AI_FPS = intPreferencesKey("ai_analysis_fps")
+        val AI_INPUT_SIZE = intPreferencesKey("ai_input_size")
+        val AI_USE_NNAPI = booleanPreferencesKey("ai_use_nnapi")
+        val AI_MODEL_PATH = stringPreferencesKey("ai_active_model_path")
+        val AI_THERMAL_THROTTLE = booleanPreferencesKey("ai_thermal_throttle")
+        val AI_ZONE_MARGIN = floatPreferencesKey("ai_control_zone_margin")
     }
 
     val settings: Flow<VmsSettings> = context.vmsDataStore.data.map { prefs ->
@@ -105,7 +131,19 @@ class VmsPreferences(private val context: Context) {
             ptzPulseMs = prefs[Keys.PTZ_PULSE_MS] ?: 180,
             keepScreenOnLive = prefs[Keys.KEEP_SCREEN_ON_LIVE] ?: true,
             showTelemetryHud = prefs[Keys.SHOW_TELEMETRY_HUD] ?: true,
-            autoReconnectOnError = prefs[Keys.AUTO_RECONNECT_ERROR] ?: true
+            autoReconnectOnError = prefs[Keys.AUTO_RECONNECT_ERROR] ?: true,
+            aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
+            aiPtzAutoTrackEnabled = prefs[Keys.AI_PTZ_AUTO_TRACK] ?: false,
+            aiPtzPermissionGranted = prefs[Keys.AI_PTZ_PERMISSION] ?: false,
+            aiMultiObjectTracking = prefs[Keys.AI_MULTI_OBJECT] ?: true,
+            aiTargetClassesCsv = prefs[Keys.AI_TARGET_CLASSES] ?: "PERSON,CAR,MOTORCYCLE,BICYCLE,VEHICLE_OTHER,ANIMAL",
+            aiConfidenceThreshold = prefs[Keys.AI_CONFIDENCE] ?: 0.45f,
+            aiAnalysisFps = prefs[Keys.AI_FPS] ?: 4,
+            aiInputSize = prefs[Keys.AI_INPUT_SIZE] ?: 320,
+            aiUseNnapi = prefs[Keys.AI_USE_NNAPI] ?: false,
+            aiActiveModelPath = prefs[Keys.AI_MODEL_PATH] ?: "",
+            aiThermalThrottleEnabled = prefs[Keys.AI_THERMAL_THROTTLE] ?: true,
+            aiControlZoneMargin = prefs[Keys.AI_ZONE_MARGIN] ?: 0.05f
         )
     }
 
@@ -215,5 +253,60 @@ class VmsPreferences(private val context: Context) {
 
     suspend fun updateAutoReconnectOnError(enabled: Boolean) = context.vmsDataStore.edit {
         it[Keys.AUTO_RECONNECT_ERROR] = enabled
+    }
+
+    suspend fun updateAiEnabled(enabled: Boolean) = context.vmsDataStore.edit {
+        it[Keys.AI_ENABLED] = enabled
+    }
+
+    suspend fun updateAiPtzAutoTrackEnabled(enabled: Boolean) = context.vmsDataStore.edit {
+        it[Keys.AI_PTZ_AUTO_TRACK] = enabled
+    }
+
+    suspend fun updateAiPtzPermissionGranted(granted: Boolean) = context.vmsDataStore.edit {
+        it[Keys.AI_PTZ_PERMISSION] = granted
+        if (!granted) {
+            it[Keys.AI_PTZ_AUTO_TRACK] = false
+        }
+    }
+
+    suspend fun updateAiMultiObjectTracking(enabled: Boolean) = context.vmsDataStore.edit {
+        it[Keys.AI_MULTI_OBJECT] = enabled
+    }
+
+    suspend fun updateAiTargetClassesCsv(csv: String) = context.vmsDataStore.edit {
+        it[Keys.AI_TARGET_CLASSES] = csv
+    }
+
+    suspend fun updateAiConfidenceThreshold(value: Float) = context.vmsDataStore.edit {
+        it[Keys.AI_CONFIDENCE] = value.coerceIn(0.20f, 0.90f)
+    }
+
+    suspend fun updateAiAnalysisFps(fps: Int) = context.vmsDataStore.edit {
+        it[Keys.AI_FPS] = fps.coerceIn(1, 12)
+    }
+
+    suspend fun updateAiInputSize(size: Int) = context.vmsDataStore.edit {
+        it[Keys.AI_INPUT_SIZE] = when (size) {
+            416 -> 416
+            640 -> 640
+            else -> 320
+        }
+    }
+
+    suspend fun updateAiUseNnapi(enabled: Boolean) = context.vmsDataStore.edit {
+        it[Keys.AI_USE_NNAPI] = enabled
+    }
+
+    suspend fun updateAiActiveModelPath(path: String) = context.vmsDataStore.edit {
+        it[Keys.AI_MODEL_PATH] = path
+    }
+
+    suspend fun updateAiThermalThrottleEnabled(enabled: Boolean) = context.vmsDataStore.edit {
+        it[Keys.AI_THERMAL_THROTTLE] = enabled
+    }
+
+    suspend fun updateAiControlZoneMargin(margin: Float) = context.vmsDataStore.edit {
+        it[Keys.AI_ZONE_MARGIN] = margin.coerceIn(0.0f, 0.25f)
     }
 }

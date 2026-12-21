@@ -27,6 +27,7 @@ class VmsRepository(private val db: VmsDatabase) {
     val events: Flow<List<EventEntity>> = db.eventDao().observeRecent()
     val connectionLogs: Flow<List<ConnectionLogEntity>> = db.connectionLogDao().observeRecent()
     val recordings: Flow<List<RecordingEntity>> = db.recordingDao().observeAll()
+    val aiHistory: Flow<List<AiDetectionHistoryEntity>> = db.aiDetectionHistoryDao().observeRecent()
 
     fun observePresetsForCamera(cameraId: Long): Flow<List<PtzPresetEntity>> =
         db.ptzPresetDao().observeForCamera(cameraId)
@@ -266,6 +267,34 @@ class VmsRepository(private val db: VmsDatabase) {
 
     suspend fun deleteRecording(entity: RecordingEntity) = withContext(Dispatchers.IO) {
         db.recordingDao().delete(entity)
+    }
+
+    suspend fun logAiDetection(
+        cameraId: Long,
+        cameraName: String,
+        trackId: Int,
+        classLabel: String,
+        categoryGroup: String,
+        confidence: Float,
+        source: String,
+        ptzTriggered: Boolean
+    ) = withContext(Dispatchers.IO) {
+        db.aiDetectionHistoryDao().insert(
+            AiDetectionHistoryEntity(
+                cameraId = cameraId,
+                cameraName = cameraName,
+                trackId = trackId,
+                classLabel = classLabel,
+                categoryGroup = categoryGroup,
+                confidence = confidence,
+                source = source,
+                ptzTriggered = ptzTriggered
+            )
+        )
+    }
+
+    suspend fun clearAiHistory() = withContext(Dispatchers.IO) {
+        db.aiDetectionHistoryDao().clearAll()
     }
 
     /**

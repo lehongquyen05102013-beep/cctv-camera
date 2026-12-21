@@ -121,3 +121,20 @@ data class RecordingEntity(
     val resolution: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "ai_detection_history",
+    indices = [Index(value = ["cameraId"]), Index(value = ["timestamp"]), Index(value = ["categoryGroup"])]
+)
+data class AiDetectionHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val cameraId: Long,
+    val cameraName: String,
+    val trackId: Int,
+    val classLabel: String,
+    val categoryGroup: String,
+    val confidence: Float,
+    val source: String, // "YOLO_ONNX" or "MOTION_BLOB"
+    val ptzTriggered: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)

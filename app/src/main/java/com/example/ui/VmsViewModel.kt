@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.view.TextureView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiRuntimeStats
+import com.example.ai.TrackedObject
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.VmsAnalyticsSummary
 import com.example.camera.AlertSeverity
@@ -15,6 +17,7 @@ import com.example.camera.GridMode
 import com.example.camera.PtzProtocol
 import com.example.camera.SmartLayoutEngine
 import com.example.camera.StreamQuality
+import com.example.database.AiDetectionHistoryEntity
 import com.example.database.ConnectionLogEntity
 import com.example.database.EventEntity
 import com.example.database.LayoutEntity
@@ -37,6 +40,7 @@ import com.example.onvif.OnvifInspectionResult
 import com.example.onvif.OnvifSoapClient
 import com.example.ptz.OnvifPtzClient
 import com.example.ptz.PtzStatusReport
+import com.example.ptz.VapixCompatibilityReport
 import com.example.ptz.VapixPtzClient
 import com.example.recording.LiveClipRecorder
 import com.example.recording.LocalRecordingManager
@@ -66,6 +70,7 @@ enum class VmsRoute(val route: String) {
     EVENTS("events"),
     NETWORK("network"),
     ANALYTICS("analytics"),
+    AI_TRACKING("ai_tracking"),
     STORAGE("storage"),
     SETTINGS("settings"),
     MORE("more")
@@ -91,6 +96,9 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val recordings: StateFlow<List<RecordingEntity>> = repository.recordings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val aiHistory: StateFlow<List<AiDetectionHistoryEntity>> = repository.aiHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val settings: StateFlow<VmsSettings> = prefs.settings
@@ -171,6 +179,9 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     val autoTrackingCameraId: StateFlow<Long?> = _autoTrackingCameraId.asStateFlow()
     private val _trackingStatusText = MutableStateFlow<String?>(null)
     val trackingStatusText: StateFlow<String?> = _trackingStatusText.asStateFlow()
+    private val _latestAiStats = MutableStateFlow(AiRuntimeStats())
+    val latestAiStats: StateFlow<AiRuntimeStats> = _latestAiStats.asStateFlow()
+    private var lastAiPtzCommandAtMs = 0L
 
     // Watchdog / storage alert cooldown
     private var lastLowStorageAlertAt = 0L
@@ -799,13 +810,54 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun reportAiStats(stats: AiRuntimeStats) {
+        _latestAiStats.value = stats
+    }
+
+    fun recordAiConfirmedDetections(
+        cameraId: Long,
+        cameraName: String,
+        tracks: List<TrackedObject>,
+        ptzTriggered: Boolean
+    ) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            tracks.take(4).forEach { tr ->
+                repository.logAiDetection(
+                    cameraId = cameraId,
+                    cameraName = cameraName,
+                    trackId = tr.trackId,
+                    classLabel = tr.labelVi,
+                    categoryGroup = tr.category.code,
+                    confidence = tr.confidence,
+                    source = tr.source.name,
+                    ptzTriggered = ptzTriggered && tr.isPrimaryTarget
+                )
+            }
+        }
+    }
+
     fun sendAutoTrackingPulse(cameraId: Long, pan: Float, tilt: Float) {
-        if (_autoTrackingCameraId.value != cameraId) return
+        val s = settings.value
+        val allowByLegacy = _autoTrackingCameraId.value == cameraId && s.autoTrackingEnabled
+        val allowByAi = s.aiEnabled && s.aiPtzAutoTrackEnabled && s.aiPtzPermissionGranted
+        if (!allowByLegacy && !allowByAi) return
+
+        val now = System.currentTimeMillis()
+        val minInterval = s.autoTrackingCooldownMs.toLong().coerceIn(400L, 4_000L)
+        if (now - lastAiPtzCommandAtMs < minInterval) return
+        lastAiPtzCommandAtMs = now
+
         trackingPulseJob?.cancel()
         trackingPulseJob = viewModelScope.launch {
             val rawCam = repository.getCameraDecrypted(cameraId) ?: return@launch
+            // Never emit PTZ commands to non-PTZ cameras
+            if (!rawCam.supportsPtz && rawCam.ptzServiceUrl.isBlank() && rawCam.vapixBaseUrl.isBlank()) {
+                _trackingStatusText.value = "Chỉ theo dõi trên hình ảnh (camera không hỗ trợ PTZ)"
+                return@launch
+            }
             val proto = effectiveTrackingProtocol(rawCam)
-            val pulseMs = settings.value.ptzPulseMs.toLong().coerceIn(120L, 600L)
+            val pulseMs = s.ptzPulseMs.toLong().coerceIn(120L, 600L)
             val moved = executeDualMove(rawCam, pan, tilt, 0f, preferredOverride = proto)
             moved.onSuccess { label ->
                 _trackingStatusText.value = "Bám mục tiêu ($label): pan=${"%.2f".format(pan)} tilt=${"%.2f".format(tilt)}"
@@ -815,6 +867,58 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
                 _trackingStatusText.value = "Autotracking lỗi: ${err.message}"
             }
         }
+    }
+
+    fun emergencyStopAllPtz() {
+        trackingPulseJob?.cancel()
+        stopPatrol()
+        val prevTrackId = _autoTrackingCameraId.value
+        _autoTrackingCameraId.value = null
+        _trackingStatusText.value = "ĐÃ DỪNG KHẨN CẤP PTZ & AI TRACKING"
+        _ptzFeedback.value = "Dừng khẩn cấp PTZ!"
+        viewModelScope.launch {
+            prefs.updateAiPtzAutoTrackEnabled(false)
+            val targetIds = buildSet {
+                prevTrackId?.let { add(it) }
+                _selectedPtzCameraId.value?.let { add(it) }
+                cameras.value.filter { it.supportsPtz }.forEach { add(it.id) }
+            }
+            targetIds.forEach { id ->
+                val cam = repository.getCameraDecrypted(id) ?: return@forEach
+                val proto = resolvePtzProtocol(cam)
+                if (proto == PtzProtocol.VAPIX || cam.vapixBaseUrl.isNotBlank() || cam.manufacturer.contains("axis", ignoreCase = true)) {
+                    VapixPtzClient.emergencyStop(vapixUrlFor(cam), cam.vapixChannel, cam.username, cam.passwordPlain, cam.certPinSha256)
+                }
+                if (cam.ptzServiceUrl.isNotBlank()) {
+                    val token = cam.mainProfileToken.ifBlank { "Profile_1" }
+                    OnvifPtzClient.stop(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
+                }
+            }
+            showMessage("Đã gửi lệnh DỪNG khẩn cấp tới tất cả camera PTZ.")
+        }
+    }
+
+    suspend fun checkCameraAxisCompatibility(cameraId: Long): VapixCompatibilityReport {
+        val cam = repository.getCameraDecrypted(cameraId)
+            ?: return VapixCompatibilityReport(summary = "Không tìm thấy camera.")
+        val url = vapixUrlFor(cam)
+        val report = VapixPtzClient.checkCompatibility(
+            baseUrl = url,
+            channel = cam.vapixChannel,
+            username = cam.username,
+            password = cam.passwordPlain,
+            certPinSha256 = cam.certPinSha256
+        )
+        if (report.reachable && report.supportsPtz) {
+            repository.updatePtzConfig(
+                id = cam.id,
+                ptzProtocol = PtzProtocol.VAPIX,
+                vapixBaseUrl = url,
+                vapixChannel = cam.vapixChannel,
+                supportsPtz = true
+            )
+        }
+        return report
     }
 
     private fun effectiveTrackingProtocol(cam: CameraDevice): PtzProtocol {
@@ -1325,6 +1429,29 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     fun updateKeepScreenOnLive(enabled: Boolean) = viewModelScope.launch { prefs.updateKeepScreenOnLive(enabled) }
     fun updateShowTelemetryHud(enabled: Boolean) = viewModelScope.launch { prefs.updateShowTelemetryHud(enabled) }
     fun updateAutoReconnectOnError(enabled: Boolean) = viewModelScope.launch { prefs.updateAutoReconnectOnError(enabled) }
+
+    fun updateAiEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefs.updateAiEnabled(enabled)
+        if (!enabled) {
+            trackingPulseJob?.cancel()
+            _latestAiStats.value = AiRuntimeStats()
+        }
+    }
+    fun updateAiPtzAutoTrackEnabled(enabled: Boolean) = viewModelScope.launch { prefs.updateAiPtzAutoTrackEnabled(enabled) }
+    fun updateAiPtzPermissionGranted(granted: Boolean) = viewModelScope.launch { prefs.updateAiPtzPermissionGranted(granted) }
+    fun updateAiMultiObjectTracking(enabled: Boolean) = viewModelScope.launch { prefs.updateAiMultiObjectTracking(enabled) }
+    fun updateAiTargetClassesCsv(csv: String) = viewModelScope.launch { prefs.updateAiTargetClassesCsv(csv) }
+    fun updateAiConfidenceThreshold(value: Float) = viewModelScope.launch { prefs.updateAiConfidenceThreshold(value) }
+    fun updateAiAnalysisFps(fps: Int) = viewModelScope.launch { prefs.updateAiAnalysisFps(fps) }
+    fun updateAiInputSize(size: Int) = viewModelScope.launch { prefs.updateAiInputSize(size) }
+    fun updateAiUseNnapi(enabled: Boolean) = viewModelScope.launch { prefs.updateAiUseNnapi(enabled) }
+    fun updateAiActiveModelPath(path: String) = viewModelScope.launch { prefs.updateAiActiveModelPath(path) }
+    fun updateAiThermalThrottleEnabled(enabled: Boolean) = viewModelScope.launch { prefs.updateAiThermalThrottleEnabled(enabled) }
+    fun updateAiControlZoneMargin(margin: Float) = viewModelScope.launch { prefs.updateAiControlZoneMargin(margin) }
+    fun clearAiHistory() = viewModelScope.launch {
+        repository.clearAiHistory()
+        showMessage("Đã xóa lịch sử nhận diện AI.")
+    }
 
     suspend fun exportBackupJson(): String = repository.exportCamerasJson()
 

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -43,6 +44,7 @@ private data class ModuleItem(
 @Composable
 fun MoreHubScreen(onNavigate: (VmsRoute) -> Unit) {
     val modules = listOf(
+        ModuleItem(VmsRoute.AI_TRACKING, "AI Tracking", "YOLO ONNX, ByteTrack, PTZ & lịch sử AI", Icons.Default.TrackChanges),
         ModuleItem(VmsRoute.PTZ, "PTZ Control", "Xoay, zoom, lấy nét, Preset & Patrol", Icons.Default.ControlCamera),
         ModuleItem(VmsRoute.PLAYBACK, "Playback", "Phát lại video MP4, ảnh chụp & xuất tệp", Icons.Default.History),
         ModuleItem(VmsRoute.NETWORK, "Network", "WS-Discovery, quét LAN, RTT & Topology", Icons.Default.Router),
@@ -59,7 +61,7 @@ fun MoreHubScreen(onNavigate: (VmsRoute) -> Unit) {
         item {
             Text("Mô-đun chuyên sâu VMS", style = MaterialTheme.typography.headlineMedium)
             Text(
-                text = "Truy cập đầy đủ 10 phân hệ quản lý và giám sát",
+                text = "Truy cập đầy đủ các phân hệ quản lý, AI Tracking và giám sát",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -14,10 +14,45 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+data class AxisPtzLimits(
+    val minPan: Float? = null,
+    val maxPan: Float? = null,
+    val minTilt: Float? = null,
+    val maxTilt: Float? = null,
+    val minZoom: Float? = null,
+    val maxZoom: Float? = null,
+    val minSpeed: Int? = null,
+    val maxSpeed: Int? = null
+) {
+    fun summary(): String = buildString {
+        if (minPan != null && maxPan != null) append("Pan ${minPan.toInt()}°..${maxPan.toInt()}°")
+        if (minTilt != null && maxTilt != null) {
+            if (isNotEmpty()) append(" • ")
+            append("Tilt ${minTilt.toInt()}°..${maxTilt.toInt()}°")
+        }
+        if (minZoom != null && maxZoom != null) {
+            if (isNotEmpty()) append(" • ")
+            append("Zoom ${minZoom.toInt()}..${maxZoom.toInt()}")
+        }
+    }.ifBlank { "Không đọc được giới hạn PTZ" }
+}
+
+data class VapixCompatibilityReport(
+    val reachable: Boolean = false,
+    val modelName: String = "",
+    val isAxisP5635E: Boolean = false,
+    val supportsPtz: Boolean = false,
+    val supportsContinuousPtz: Boolean = false,
+    val supportsHardwareAutotracking: Boolean = false,
+    val limits: AxisPtzLimits? = null,
+    val position: PtzStatusReport? = null,
+    val summary: String = ""
+)
+
 /**
- * Real Axis VAPIX HTTP/HTTPS PTZ & Autotracking CGI client.
+ * Real Axis VAPIX HTTP/HTTPS PTZ & Autotracking CGI client (verified against Axis P5635-E VAPIX spec).
  * Supports RFC 2617 HTTP Digest Auth (with Basic fallback), continuous/relative move,
- * stop, home, presets, focus, position query, and hardware/software autotracking triggers.
+ * emergency move=stop, limits/position queries, home, presets, focus, and hardware autotracking checks.
  */
 object VapixPtzClient {
     private val digestNonceCounts = ConcurrentHashMap<String, Int>()
@@ -48,16 +83,27 @@ object VapixPtzClient {
         certPinSha256: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val infoRes = executeVapixGet(
-            url = "${baseUrl.trimEnd('/')}/axis-cgi/param.cgi?action=list&group=Brand.ProdShortName,Properties.PTZ.PTZ",
+            url = "${baseUrl.trimEnd('/')}/axis-cgi/param.cgi?action=list&group=Brand.ProdShortName,Brand.ProdNbr,Properties.PTZ.PTZ,PTZ.Support.S1.ContinuousPTZ",
             username = username,
             password = password,
             certPinSha256 = certPinSha256
         )
         if (infoRes.isSuccess) {
             return@withContext infoRes.map { body ->
-                val model = extractParam(body, "Brand.ProdShortName").ifBlank { "Axis VAPIX" }
+                val shortName = extractParam(body, "Brand.ProdShortName")
+                val prodNbr = extractParam(body, "Brand.ProdNbr")
+                val model = shortName.ifBlank { prodNbr.ifBlank { "Axis VAPIX" } }
                 val ptz = extractParam(body, "Properties.PTZ.PTZ")
-                if (ptz.isNotBlank()) "$model (PTZ=$ptz)" else model
+                val cont = extractParam(body, "PTZ.Support.S1.ContinuousPTZ")
+                buildString {
+                    append(model)
+                    if (ptz.isNotBlank()) append(" (PTZ=$ptz")
+                    if (cont.isNotBlank()) append(", Cont=$cont")
+                    if (ptz.isNotBlank() || cont.isNotBlank()) append(")")
+                    if (model.contains("P5635", ignoreCase = true) || prodNbr.contains("P5635", ignoreCase = true)) {
+                        append(" • Tương thích Axis P5635-E")
+                    }
+                }
             }
         }
         // Fallback probe via ptz.cgi position query (works on older or cloned VAPIX cameras)
@@ -67,6 +113,111 @@ object VapixPtzClient {
             password = password,
             certPinSha256 = certPinSha256
         ).map { "VAPIX PTZ OK" }
+    }
+
+    /**
+     * Full compatibility diagnostic tailored for Axis P5635-E and other VAPIX PTZ domes.
+     */
+    suspend fun checkCompatibility(
+        baseUrl: String,
+        channel: Int = 1,
+        username: String,
+        password: String,
+        certPinSha256: String? = null
+    ): VapixCompatibilityReport = withContext(Dispatchers.IO) {
+        val clean = baseUrl.trimEnd('/')
+        val paramRes = executeVapixGet(
+            url = "$clean/axis-cgi/param.cgi?action=list&group=Brand.ProdShortName,Brand.ProdNbr,Properties.PTZ.PTZ,PTZ.Support.S$channel.ContinuousPTZ",
+            username = username,
+            password = password,
+            certPinSha256 = certPinSha256
+        )
+        val body = paramRes.getOrDefault("")
+        val model = extractParam(body, "Brand.ProdShortName")
+            .ifBlank { extractParam(body, "Brand.ProdNbr") }
+        val isP5635 = model.contains("P5635", ignoreCase = true) || body.contains("P5635", ignoreCase = true)
+        val supportsPtzParam = extractParam(body, "Properties.PTZ.PTZ").equals("yes", ignoreCase = true)
+        val supportsContParam = extractParam(body, "PTZ.Support.S$channel.ContinuousPTZ").equals("yes", ignoreCase = true)
+
+        val posRes = getStatus(clean, channel, username, password, certPinSha256)
+        val limRes = queryLimits(clean, channel, username, password, certPinSha256)
+        val hwAtRes = executeVapixGet(
+            url = "$clean/axis-cgi/ptz-autotracking/operator.cgi?action=getAutotrackingTarget",
+            username = username,
+            password = password,
+            certPinSha256 = certPinSha256
+        )
+
+        val reachable = paramRes.isSuccess || posRes.isSuccess || limRes.isSuccess
+        val supportsPtz = supportsPtzParam || posRes.isSuccess || limRes.isSuccess
+        val hwAtOk = hwAtRes.isSuccess && !hwAtRes.getOrDefault("").contains("Error", ignoreCase = true)
+
+        val summary = if (!reachable) {
+            paramRes.exceptionOrNull()?.message
+                ?: posRes.exceptionOrNull()?.message
+                ?: "Không kết nối được VAPIX tại $clean"
+        } else {
+            buildString {
+                append(if (model.isNotBlank()) model else "VAPIX Camera")
+                if (isP5635) append(" [ĐÃ NHẬN DIỆN P5635-E]")
+                append(if (supportsPtz) " • PTZ: CÓ" else " • PTZ: KHÔNG")
+                if (supportsContParam || isP5635) append(" • Xoay liên tục: CÓ")
+                if (hwAtOk) append(" • AutoTracking phần cứng: CÓ")
+                limRes.getOrNull()?.let { append("\n${it.summary()}") }
+            }
+        }
+
+        VapixCompatibilityReport(
+            reachable = reachable,
+            modelName = model.ifBlank { if (reachable) "VAPIX" else "" },
+            isAxisP5635E = isP5635,
+            supportsPtz = supportsPtz,
+            supportsContinuousPtz = supportsContParam || (isP5635 && supportsPtz),
+            supportsHardwareAutotracking = hwAtOk,
+            limits = limRes.getOrNull(),
+            position = posRes.getOrNull(),
+            summary = summary
+        )
+    }
+
+    suspend fun queryLimits(
+        baseUrl: String,
+        channel: Int = 1,
+        username: String,
+        password: String,
+        certPinSha256: String? = null
+    ): Result<AxisPtzLimits> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/axis-cgi/com/ptz.cgi?camera=${channel.coerceAtLeast(1)}&query=limits"
+        executeVapixGet(url, username, password, certPinSha256).map { body ->
+            AxisPtzLimits(
+                minPan = extractParam(body, "MinPan").toFloatOrNull(),
+                maxPan = extractParam(body, "MaxPan").toFloatOrNull(),
+                minTilt = extractParam(body, "MinTilt").toFloatOrNull(),
+                maxTilt = extractParam(body, "MaxTilt").toFloatOrNull(),
+                minZoom = extractParam(body, "MinZoom").toFloatOrNull(),
+                maxZoom = extractParam(body, "MaxZoom").toFloatOrNull(),
+                minSpeed = extractParam(body, "MinSpeed").toIntOrNull(),
+                maxSpeed = extractParam(body, "MaxSpeed").toIntOrNull()
+            )
+        }
+    }
+
+    suspend fun relativeMove(
+        baseUrl: String,
+        channel: Int = 1,
+        rpan: Float = 0f,
+        rtilt: Float = 0f,
+        rzoom: Int = 0,
+        username: String,
+        password: String,
+        certPinSha256: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val params = mutableListOf("camera=${channel.coerceAtLeast(1)}")
+        if (abs(rpan) > 0.05f) params += "rpan=${String.format(Locale.US, "%.1f", rpan)}"
+        if (abs(rtilt) > 0.05f) params += "rtilt=${String.format(Locale.US, "%.1f", rtilt)}"
+        if (rzoom != 0) params += "rzoom=$rzoom"
+        val url = "${baseUrl.trimEnd('/')}/axis-cgi/com/ptz.cgi?${params.joinToString("&")}"
+        executeVapixGet(url, username, password, certPinSha256).map { }
     }
 
     suspend fun continuousMove(
@@ -103,8 +254,34 @@ object VapixPtzClient {
         password: String,
         certPinSha256: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val url = "${baseUrl.trimEnd('/')}/axis-cgi/com/ptz.cgi?camera=${channel.coerceAtLeast(1)}&continuouspantiltmove=0,0&continuouszoommove=0"
-        executeVapixGet(url, username, password, certPinSha256).map { }
+        val ch = channel.coerceAtLeast(1)
+        val clean = baseUrl.trimEnd('/')
+        // Send both move=stop (Axis P5635-E standard) and zero continuous velocity
+        val r1 = executeVapixGet(
+            "$clean/axis-cgi/com/ptz.cgi?camera=$ch&move=stop&continuouspantiltmove=0,0&continuouszoommove=0",
+            username, password, certPinSha256
+        )
+        if (r1.isSuccess) return@withContext r1.map { }
+        executeVapixGet(
+            "$clean/axis-cgi/com/ptz.cgi?camera=$ch&continuouspantiltmove=0,0&continuouszoommove=0",
+            username, password, certPinSha256
+        ).map { }
+    }
+
+    suspend fun emergencyStop(
+        baseUrl: String,
+        channel: Int = 1,
+        username: String,
+        password: String,
+        certPinSha256: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val clean = baseUrl.trimEnd('/')
+        val stopRes = stop(clean, channel, username, password, certPinSha256)
+        // Best-effort stop of camera-side hardware autotracking as well
+        runCatching {
+            setHardwareAutotracking(clean, false, username, password, certPinSha256)
+        }
+        stopRes
     }
 
     suspend fun moveFocus(
@@ -217,6 +394,7 @@ object VapixPtzClient {
         val action = if (enabled) "start" else "stop"
         val clean = baseUrl.trimEnd('/')
         val candidates = listOf(
+            "$clean/axis-cgi/ptz-autotracking/operator.cgi?action=setAutotrackingTarget&id=${if (enabled) "0" else "-1"}",
             "$clean/axis-cgi/param.cgi?action=update&PTZ.AutoTracking.AutoTracking=$flag",
             "$clean/axis-cgi/param.cgi?action=update&Autotracking.Autotracking=$flag",
             "$clean/axis-cgi/autotracking.cgi?action=$action"

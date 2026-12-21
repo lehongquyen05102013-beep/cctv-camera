@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PtzPresetEntity::class,
         EventEntity::class,
         ConnectionLogEntity::class,
-        RecordingEntity::class
+        RecordingEntity::class,
+        AiDetectionHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class VmsDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class VmsDatabase : RoomDatabase() {
     abstract fun eventDao(): EventDao
     abstract fun connectionLogDao(): ConnectionLogDao
     abstract fun recordingDao(): RecordingDao
+    abstract fun aiDetectionHistoryDao(): AiDetectionHistoryDao
 
     companion object {
         @Volatile
@@ -46,13 +48,37 @@ abstract class VmsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_detection_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `cameraId` INTEGER NOT NULL,
+                        `cameraName` TEXT NOT NULL,
+                        `trackId` INTEGER NOT NULL,
+                        `classLabel` TEXT NOT NULL,
+                        `categoryGroup` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `ptzTriggered` INTEGER NOT NULL,
+                        `timestamp` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_detection_history_cameraId` ON `ai_detection_history` (`cameraId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_detection_history_timestamp` ON `ai_detection_history` (`timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_detection_history_categoryGroup` ON `ai_detection_history` (`categoryGroup`)")
+            }
+        }
+
         fun getInstance(context: Context): VmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     VmsDatabase::class.java,
                     "cctv_vms_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
             }
         }
     }

@@ -40,12 +40,15 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,6 +82,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.AiControlZone
+import com.example.ai.AiFrameOutput
+import com.example.ai.AiTrackingConfig
+import com.example.ai.AiTrackingController
+import com.example.ai.TargetCategory
 import com.example.camera.CameraDevice
 import com.example.camera.CameraStatus
 import com.example.camera.GridMode
@@ -91,6 +99,7 @@ import com.example.ptz.TrackingResult
 import com.example.rtsp.RtspStreamController
 import com.example.security.UrlValidator
 import com.example.ui.VmsViewModel
+import com.example.ui.components.AiTrackingOverlay
 import com.example.ui.components.EmptyCamerasHero
 import com.example.ui.components.LivePtzDock
 import com.example.ui.theme.AlertCrimson
@@ -147,6 +156,31 @@ fun LiveViewScreen(
             invertPan = settings.autoTrackingInvertPan,
             invertTilt = settings.autoTrackingInvertTilt,
             returnHomeSeconds = settings.autoTrackingReturnHomeSec
+        )
+    }
+    val aiConfig = remember(settings) {
+        val m = settings.aiControlZoneMargin.coerceIn(0f, 0.25f)
+        AiTrackingConfig(
+            enabled = settings.aiEnabled,
+            ptzAutoTrackEnabled = settings.aiPtzAutoTrackEnabled,
+            ptzPermissionGranted = settings.aiPtzPermissionGranted,
+            multiObjectTracking = settings.aiMultiObjectTracking,
+            allowedCategories = TargetCategory.fromCsv(settings.aiTargetClassesCsv),
+            confidenceThreshold = settings.aiConfidenceThreshold,
+            sensitivity = settings.autoTrackingSensitivity,
+            analysisFps = settings.aiAnalysisFps,
+            inputSize = settings.aiInputSize,
+            useNnapi = settings.aiUseNnapi,
+            activeModelPath = settings.aiActiveModelPath,
+            thermalThrottleEnabled = settings.aiThermalThrottleEnabled,
+            deadzone = settings.autoTrackingDeadzone,
+            maxSpeed = settings.autoTrackingMaxSpeed,
+            cooldownMs = settings.autoTrackingCooldownMs.toLong(),
+            invertPan = settings.autoTrackingInvertPan,
+            invertTilt = settings.autoTrackingInvertTilt,
+            returnHomeSeconds = settings.autoTrackingReturnHomeSec,
+            controlZone = AiControlZone(left = m, top = m, right = 1f - m, bottom = 1f - m),
+            showOverlay = settings.showTrackingOverlay
         )
     }
 
@@ -284,6 +318,26 @@ fun LiveViewScreen(
                             Icon(Icons.Default.ScreenRotation, "Xoay ngang tự động")
                         }
                         FilterChip(
+                            selected = settings.aiEnabled,
+                            onClick = { viewModel.updateAiEnabled(!settings.aiEnabled) },
+                            leadingIcon = { Icon(Icons.Default.TrackChanges, null, Modifier.size(16.dp)) },
+                            label = { Text(if (settings.aiEnabled) "AI: BẬT" else "AI Tracking") },
+                            modifier = Modifier.testTag("live_ai_tracking_toggle")
+                        )
+                        if (settings.aiPtzAutoTrackEnabled || autoTrackingCameraId != null) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { viewModel.emergencyStopAllPtz() },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AlertCrimson.copy(alpha = 0.28f),
+                                    selectedLabelColor = AlertCrimson
+                                ),
+                                leadingIcon = { Icon(Icons.Default.StopCircle, null, Modifier.size(16.dp), tint = AlertCrimson) },
+                                label = { Text("DỪNG PTZ") },
+                                modifier = Modifier.testTag("live_emergency_stop_btn")
+                            )
+                        }
+                        FilterChip(
                             selected = showPtzDock,
                             onClick = {
                                 if (!showPtzDock && activePtzCamera != null) {
@@ -337,6 +391,28 @@ fun LiveViewScreen(
                     color = SignalEmerald
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { viewModel.updateAiEnabled(!settings.aiEnabled) },
+                        modifier = Modifier.testTag("live_fullscreen_ai_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.TrackChanges,
+                            contentDescription = "Bật/tắt AI Tracking",
+                            tint = if (settings.aiEnabled) SignalEmerald else Color.White
+                        )
+                    }
+                    if (settings.aiPtzAutoTrackEnabled || autoTrackingCameraId != null) {
+                        IconButton(
+                            onClick = { viewModel.emergencyStopAllPtz() },
+                            modifier = Modifier.testTag("live_fullscreen_emergency_stop")
+                        ) {
+                            Icon(
+                                Icons.Default.StopCircle,
+                                contentDescription = "Dừng PTZ khẩn cấp",
+                                tint = AlertCrimson
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             if (!showPtzDock && activePtzCamera != null) {
@@ -435,6 +511,7 @@ fun LiveViewScreen(
                                                 isAutoTracking = settings.autoTrackingEnabled && autoTrackingCameraId == cam.id,
                                                 showTrackingOverlay = settings.showTrackingOverlay,
                                                 trackingConfig = trackingConfig,
+                                                aiConfig = aiConfig,
                                                 isSelected = activePtzCamera?.id == cam.id && showPtzDock,
                                                 isSwapSelected = swapFirstIndex == globalIdx,
                                                 isRecording = recordingCameraId == cam.id,
@@ -577,6 +654,7 @@ private fun LiveCameraTile(
     isAutoTracking: Boolean,
     showTrackingOverlay: Boolean,
     trackingConfig: AutoTrackingConfig,
+    aiConfig: AiTrackingConfig,
     isSelected: Boolean,
     isSwapSelected: Boolean,
     isRecording: Boolean,
@@ -592,7 +670,9 @@ private fun LiveCameraTile(
     val telemetry by controller.telemetry.collectAsStateWithLifecycle()
     val detector = remember(camera.id) { FreezeAndDeadStreamDetector() }
     val tracker = remember(camera.id) { AutoTrackingEngine() }
+    val aiController = remember(camera.id) { AiTrackingController(context) }
     var lastTracking by remember(camera.id) { mutableStateOf(TrackingResult()) }
+    var lastAiOutput by remember(camera.id) { mutableStateOf(AiFrameOutput()) }
     var textureViewRef by remember(camera.id) { mutableStateOf<TextureView?>(null) }
     var anomalyLabel by remember(camera.id) { mutableStateOf<String?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -616,14 +696,54 @@ private fun LiveCameraTile(
         controller.startStream(authUrl)
     }
 
-    LaunchedEffect(controller, camera.id, isAutoTracking, autoReconnectOnError, trackingConfig) {
+    LaunchedEffect(controller, camera.id, aiConfig) {
+        val camSupportsPtz = camera.supportsPtz || camera.ptzServiceUrl.isNotBlank() || camera.vapixBaseUrl.isNotBlank()
+        if (!aiConfig.enabled) {
+            aiController.resetTracking()
+            lastAiOutput = AiFrameOutput()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val t = controller.telemetry.value
+            if (t.isPlaying) {
+                val sampleW = if (aiConfig.activeModelPath.isNotBlank()) aiConfig.inputSize.coerceIn(256, 480) else 160
+                val sampleH = if (aiConfig.activeModelPath.isNotBlank()) (sampleW * 9) / 16 else 90
+                val bmp = textureViewRef?.takeIf { it.isAvailable }?.getBitmap(sampleW, sampleH)
+                if (bmp != null) {
+                    val out = aiController.processFrame(bmp, aiConfig, camSupportsPtz)
+                    bmp.recycle()
+                    if (out != null) {
+                        lastAiOutput = out
+                        viewModel.reportAiStats(out.stats)
+                        if (out.steering.shouldMove) {
+                            viewModel.sendAutoTrackingPulse(camera.id, out.steering.pan, out.steering.tilt)
+                        } else if (out.steering.shouldReturnHome && camSupportsPtz && aiConfig.ptzPermissionGranted) {
+                            viewModel.ptzHome(saveAsHome = false, cameraId = camera.id)
+                        }
+                        if (out.newlyConfirmedTracks.isNotEmpty()) {
+                            viewModel.recordAiConfirmedDetections(
+                                cameraId = camera.id,
+                                cameraName = camera.name,
+                                tracks = out.newlyConfirmedTracks,
+                                ptzTriggered = out.steering.shouldMove
+                            )
+                        }
+                    }
+                }
+            }
+            val delayMs = (1000L / aiConfig.analysisFps.coerceIn(1, 12)).coerceAtLeast(80L)
+            delay(delayMs)
+        }
+    }
+
+    LaunchedEffect(controller, camera.id, isAutoTracking, autoReconnectOnError, trackingConfig, aiConfig.enabled) {
         var tick = 0
         while (true) {
             controller.pollMetrics()
             tick++
             val t = controller.telemetry.value
 
-            if (t.isPlaying && isAutoTracking) {
+            if (!aiConfig.enabled && t.isPlaying && isAutoTracking) {
                 val trackBmp = textureViewRef?.takeIf { it.isAvailable }?.getBitmap(64, 36)
                 if (trackBmp != null) {
                     val res = tracker.analyzeFrame(trackBmp, trackingConfig)
@@ -635,7 +755,7 @@ private fun LiveCameraTile(
                         viewModel.ptzHome(saveAsHome = false, cameraId = camera.id)
                     }
                 }
-            } else if (!isAutoTracking) {
+            } else if (!isAutoTracking || aiConfig.enabled) {
                 tracker.reset()
                 if (lastTracking.hasMotion) lastTracking = TrackingResult()
             }
@@ -685,6 +805,7 @@ private fun LiveCameraTile(
             controller.release()
             detector.reset()
             tracker.reset()
+            aiController.close()
         }
     }
 
@@ -747,8 +868,18 @@ private fun LiveCameraTile(
                 }
         )
 
-        // Real motion centroid & deadzone overlay when Autotracking is active
-        if (isAutoTracking && showTrackingOverlay && telemetry.isPlaying) {
+        // AI ByteTrack / YOLO ONNX overlay when AI Tracking is active
+        if (aiConfig.enabled && showTrackingOverlay && telemetry.isPlaying) {
+            AiTrackingOverlay(
+                tracks = lastAiOutput.tracks,
+                controlZone = aiConfig.controlZone,
+                deadzone = aiConfig.deadzone,
+                steering = lastAiOutput.steering,
+                showControlZone = aiConfig.ptzAutoTrackEnabled || isAutoTracking,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isAutoTracking && showTrackingOverlay && telemetry.isPlaying) {
+            // Legacy motion centroid & deadzone overlay when using quick PTZ Autotracking
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val dzW = size.width * trackingConfig.deadzone
                 val dzH = size.height * trackingConfig.deadzone
@@ -895,10 +1026,15 @@ private fun LiveCameraTile(
                         if (telemetry.resolution.isNotBlank()) append(telemetry.resolution) else append(streamQuality.name)
                         if (telemetry.fps > 0f) append(" • ${"%.0f".format(telemetry.fps)}fps")
                         if (telemetry.bitrateKbps > 0) append(" • ${telemetry.bitrateKbps} kbps")
-                        if (isAutoTracking) append(" • TRACK")
+                        if (aiConfig.enabled) {
+                            append(" • AI ${lastAiOutput.stats.activeTracks}")
+                            if (lastAiOutput.stats.aiFps > 0f) append(" ${"%.1f".format(lastAiOutput.stats.aiFps)}f")
+                        } else if (isAutoTracking) {
+                            append(" • TRACK")
+                        }
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isAutoTracking) SignalEmerald else Color.White.copy(alpha = 0.85f),
+                    color = if (aiConfig.enabled || isAutoTracking) SignalEmerald else Color.White.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier

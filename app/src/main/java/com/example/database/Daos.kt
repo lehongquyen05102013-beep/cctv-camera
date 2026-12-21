@@ -192,3 +192,21 @@ interface RecordingDao {
     @Query("DELETE FROM recordings WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
+
+@Dao
+interface AiDetectionHistoryDao {
+    @Query("SELECT * FROM ai_detection_history ORDER BY timestamp DESC LIMIT 400")
+    fun observeRecent(): Flow<List<AiDetectionHistoryEntity>>
+
+    @Query("SELECT * FROM ai_detection_history WHERE cameraId = :cameraId ORDER BY timestamp DESC LIMIT 200")
+    fun observeForCamera(cameraId: Long): Flow<List<AiDetectionHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: AiDetectionHistoryEntity): Long
+
+    @Query("DELETE FROM ai_detection_history WHERE timestamp < :olderThan")
+    suspend fun pruneOlderThan(olderThan: Long)
+
+    @Query("DELETE FROM ai_detection_history")
+    suspend fun clearAll()
+}

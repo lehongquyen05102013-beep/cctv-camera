@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Devices
@@ -61,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.VmsRoute
 import com.example.ui.VmsViewModel
+import com.example.ui.screens.AiTrackingScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DevicesScreen
@@ -116,6 +118,7 @@ private fun CctvVmsApp(viewModel: VmsViewModel) {
     val events by viewModel.events.collectAsStateWithLifecycle()
     val logs by viewModel.connectionLogs.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
+    val aiHistory by viewModel.aiHistory.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val analytics by viewModel.analytics.collectAsStateWithLifecycle()
     val network by viewModel.networkSnapshot.collectAsStateWithLifecycle()
@@ -173,7 +176,7 @@ private fun CctvVmsApp(viewModel: VmsViewModel) {
     )
 
     val secondaryRoutes = setOf(
-        VmsRoute.PTZ, VmsRoute.PLAYBACK, VmsRoute.NETWORK,
+        VmsRoute.AI_TRACKING, VmsRoute.PTZ, VmsRoute.PLAYBACK, VmsRoute.NETWORK,
         VmsRoute.ANALYTICS, VmsRoute.STORAGE, VmsRoute.SETTINGS
     )
 
@@ -248,6 +251,7 @@ private fun CctvVmsApp(viewModel: VmsViewModel) {
                             VmsRoute.DASHBOARD to Icons.Filled.Dashboard,
                             VmsRoute.LIVE to Icons.Filled.GridView,
                             VmsRoute.DEVICES to Icons.Filled.Devices,
+                            VmsRoute.AI_TRACKING to Icons.Filled.TrackChanges,
                             VmsRoute.PTZ to Icons.Filled.ControlCamera,
                             VmsRoute.PLAYBACK to Icons.Filled.History,
                             VmsRoute.EVENTS to Icons.Filled.Notifications,
@@ -348,6 +352,12 @@ private fun CctvVmsApp(viewModel: VmsViewModel) {
                                 cameras = cameras,
                                 analytics = analytics,
                                 bandwidth = viewModel.bandwidthRecommendation()
+                            )
+                            VmsRoute.AI_TRACKING -> AiTrackingScreen(
+                                viewModel = viewModel,
+                                cameras = cameras,
+                                settings = settings,
+                                aiHistory = aiHistory
                             )
                             VmsRoute.STORAGE -> StorageScreen(
                                 viewModel = viewModel,
