@@ -127,9 +127,26 @@ object OnvifDiscoveryClient {
 
     internal fun extractTag(xml: String, localName: String): String? {
         val regex = Regex(
-            "<(?:[a-zA-Z0-9_-]+:)?$localName(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[a-zA-Z0-9_-]+:)?$localName>",
+            "<(?:[a-zA-Z0-9_-]+:)?$localName(?:\\s[^>]*)?(?<!/)>([\\s\\S]*?)</(?:[a-zA-Z0-9_-]+:)?$localName>",
             RegexOption.IGNORE_CASE
         )
         return regex.find(xml)?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    internal fun extractAllTags(xml: String, localName: String): List<String> {
+        val regex = Regex(
+            "<(?:[a-zA-Z0-9_-]+:)?$localName(?:\\s[^>]*)?(?<!/)>([\\s\\S]*?)</(?:[a-zA-Z0-9_-]+:)?$localName>",
+            RegexOption.IGNORE_CASE
+        )
+        return regex.findAll(xml).map { it.groupValues[1].trim() }.toList()
+    }
+
+    internal fun extractAttribute(tagAttributes: String, attrName: String): String {
+        val regex = Regex(
+            "\\b$attrName\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')",
+            RegexOption.IGNORE_CASE
+        )
+        val match = regex.find(tagAttributes) ?: return ""
+        return match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
     }
 }

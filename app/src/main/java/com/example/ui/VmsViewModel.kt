@@ -685,9 +685,11 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
 
     // PTZ Controls
     fun selectPtzCamera(id: Long) {
-        _selectedPtzCameraId.value = id
-        _ptzFeedback.value = null
-        stopPatrol()
+        if (_selectedPtzCameraId.value != id) {
+            _selectedPtzCameraId.value = id
+            _ptzFeedback.value = null
+            stopPatrol()
+        }
     }
 
     fun setPtzSpeed(speed: Float) {
@@ -696,12 +698,93 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun observePresets(cameraId: Long) = repository.observePresetsForCamera(cameraId)
 
-    fun ptzMove(pan: Float, tilt: Float, zoom: Float) {
-        val camId = _selectedPtzCameraId.value ?: return
+    private fun resolveTargetCameraId(cameraId: Long?): Long? = cameraId ?: _selectedPtzCameraId.value
+
+    private suspend fun inspectAndPersistOnvif(cam: CameraDevice): Pair<CameraDevice, String> {
+        val scheme = if (cam.useTls) "https" else "http"
+        val url = cam.onvifServiceUrl.ifBlank {
+            "$scheme://${cam.host}:${cam.onvifPort}/onvif/device_service"
+        }
+        val res = OnvifSoapClient.inspectCamera(url, cam.username, cam.passwordPlain, cam.certPinSha256)
+        if (res.error.isNotBlank()) {
+            return cam to res.error
+        }
+        val ptzUrl = res.capabilities?.ptzServiceUrl.orEmpty()
+        val imagingUrl = res.capabilities?.imagingServiceUrl.orEmpty()
+        val ptzToken = res.ptzProfileToken.ifBlank { res.profiles.firstOrNull()?.token.orEmpty() }
+        val subToken = res.profiles.firstOrNull { it.token != ptzToken }?.token.orEmpty()
+        val vSourceToken = res.videoSourceToken
+        val mainStream = res.mainStreamUri.ifBlank { cam.mainStreamUrl }
+        val subStream = res.subStreamUri.ifBlank { cam.subStreamUrl }
+        val devInfo = res.deviceInfo
+        repository.updateOnvifMetadata(
+            id = cam.id,
+            ptzServiceUrl = ptzUrl,
+            imagingServiceUrl = imagingUrl,
+            mainProfileToken = ptzToken,
+            subProfileToken = subToken,
+            videoSourceToken = vSourceToken,
+            mainStreamUrl = mainStream,
+            subStreamUrl = subStream,
+            supportsPtz = ptzUrl.isNotBlank() || res.profiles.any { it.hasPtz },
+            supportsPrivacyMask = res.capabilities?.supportsPrivacyMask ?: cam.supportsPrivacyMask,
+            manufacturer = devInfo?.manufacturer.orEmpty(),
+            model = devInfo?.model.orEmpty(),
+            firmware = devInfo?.firmware.orEmpty(),
+            serialNumber = devInfo?.serialNumber.orEmpty(),
+            hardwareId = devInfo?.hardwareId.orEmpty()
+        )
+        val updated = cam.copy(
+            ptzServiceUrl = ptzUrl,
+            imagingServiceUrl = imagingUrl,
+            mainProfileToken = ptzToken.ifBlank { cam.mainProfileToken },
+            subProfileToken = subToken.ifBlank { cam.subProfileToken },
+            videoSourceToken = vSourceToken.ifBlank { cam.videoSourceToken },
+            mainStreamUrl = mainStream,
+            subStreamUrl = subStream,
+            supportsPtz = ptzUrl.isNotBlank() || res.profiles.any { it.hasPtz },
+            supportsOnvif = true
+        )
+        return updated to res.diagnosticSummary
+    }
+
+    private suspend fun ensurePtzEndpoint(cam: CameraDevice): Pair<CameraDevice?, String?> {
+        if (cam.ptzServiceUrl.isNotBlank()) return cam to null
+        if (cam.onvifServiceUrl.isBlank() && !cam.supportsOnvif && cam.host.isBlank()) {
+            return null to "Camera chưa cấu hình ONVIF."
+        }
+        _ptzFeedback.value = "Đang tự dò ONVIF PTZ..."
+        val (updated, info) = inspectAndPersistOnvif(cam)
+        return if (updated.ptzServiceUrl.isNotBlank()) {
+            updated to null
+        } else {
+            null to (info.ifBlank { "Camera không trả về dịch vụ ONVIF PTZ." })
+        }
+    }
+
+    fun refreshCameraOnvif(cameraId: Long) {
         viewModelScope.launch {
-            val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isBlank()) {
-                _ptzFeedback.value = "Camera này chưa cấu hình dịch vụ ONVIF PTZ."
+            val cam = repository.getCameraDecrypted(cameraId) ?: return@launch
+            _ptzFeedback.value = "Đang đọc thông tin ONVIF..."
+            val (updated, summary) = inspectAndPersistOnvif(cam)
+            val msg = if (updated.ptzServiceUrl.isNotBlank()) {
+                "ONVIF OK: $summary"
+            } else {
+                "Đã đọc ONVIF: $summary"
+            }
+            _ptzFeedback.value = msg
+            showMessage(msg)
+        }
+    }
+
+    fun ptzMove(pan: Float, tilt: Float, zoom: Float, cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
+        _selectedPtzCameraId.value = camId
+        viewModelScope.launch {
+            val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            val (cam, errMsg) = ensurePtzEndpoint(rawCam)
+            if (cam == null) {
+                _ptzFeedback.value = errMsg ?: "Camera này chưa cấu hình dịch vụ ONVIF PTZ."
                 return@launch
             }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
@@ -717,15 +800,20 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
                 certPinSha256 = cam.certPinSha256
             )
             res.onSuccess {
-                _ptzFeedback.value = "Đã gửi lệnh di chuyển PTZ (${(spd * 100).toInt()}%)."
+                val action = when {
+                    zoom > 0f -> "Zoom +"
+                    zoom < 0f -> "Zoom -"
+                    else -> "Xoay PTZ"
+                }
+                _ptzFeedback.value = "$action (${(spd * 100).toInt()}%) • token=$token"
             }.onFailure { err ->
                 _ptzFeedback.value = err.message ?: "Lỗi PTZ."
             }
         }
     }
 
-    fun ptzStop() {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzStop(cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
         viewModelScope.launch {
             val cam = repository.getCameraDecrypted(camId) ?: return@launch
             if (cam.ptzServiceUrl.isBlank()) return@launch
@@ -736,12 +824,14 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun ptzHome(saveAsHome: Boolean = false) {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzHome(saveAsHome: Boolean = false, cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
+        _selectedPtzCameraId.value = camId
         viewModelScope.launch {
-            val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isBlank()) {
-                _ptzFeedback.value = "Camera chưa hỗ trợ ONVIF PTZ."
+            val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            val (cam, errMsg) = ensurePtzEndpoint(rawCam)
+            if (cam == null) {
+                _ptzFeedback.value = errMsg ?: "Camera chưa hỗ trợ ONVIF PTZ."
                 return@launch
             }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
@@ -756,12 +846,14 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun ptzSavePreset(name: String) {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzSavePreset(name: String, cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
+        _selectedPtzCameraId.value = camId
         viewModelScope.launch {
-            val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isBlank()) {
-                _ptzFeedback.value = "Camera chưa có PTZ URL."
+            val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            val (cam, errMsg) = ensurePtzEndpoint(rawCam)
+            if (cam == null) {
+                _ptzFeedback.value = errMsg ?: "Camera chưa có PTZ URL."
                 return@launch
             }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
@@ -774,11 +866,15 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun ptzGotoPreset(preset: PtzPresetEntity) {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzGotoPreset(preset: PtzPresetEntity, cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId ?: preset.cameraId) ?: return
         viewModelScope.launch {
-            val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isBlank()) return@launch
+            val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            val (cam, errMsg) = ensurePtzEndpoint(rawCam)
+            if (cam == null) {
+                _ptzFeedback.value = errMsg ?: "Camera chưa có PTZ URL."
+                return@launch
+            }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
             OnvifPtzClient.gotoPreset(cam.ptzServiceUrl, token, preset.token, cam.username, cam.passwordPlain, cam.certPinSha256)
                 .onSuccess { _ptzFeedback.value = "Đang di chuyển tới Preset: ${preset.name}" }
@@ -786,8 +882,8 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun ptzDeletePreset(preset: PtzPresetEntity) {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzDeletePreset(preset: PtzPresetEntity, cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId ?: preset.cameraId) ?: return
         viewModelScope.launch {
             val cam = repository.getCameraDecrypted(camId) ?: return@launch
             if (cam.ptzServiceUrl.isNotBlank()) {
@@ -799,34 +895,63 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun ptzRefreshStatus() {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzRefreshStatus(cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
+        _selectedPtzCameraId.value = camId
         viewModelScope.launch {
-            val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.ptzServiceUrl.isBlank()) {
+            val rawCam = repository.getCameraDecrypted(camId) ?: return@launch
+            val (cam, errMsg) = ensurePtzEndpoint(rawCam)
+            if (cam == null) {
                 _ptzStatus.value = PtzStatusReport(moveStatus = "Không hỗ trợ PTZ")
+                _ptzFeedback.value = errMsg
                 return@launch
             }
             val token = cam.mainProfileToken.ifBlank { "Profile_1" }
             OnvifPtzClient.getStatus(cam.ptzServiceUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
-                .onSuccess { _ptzStatus.value = it }
+                .onSuccess {
+                    _ptzStatus.value = it
+                    _ptzFeedback.value = "Cập nhật trạng thái PTZ thành công."
+                }
                 .onFailure { _ptzFeedback.value = it.message }
         }
     }
 
-    fun ptzFocus(speed: Float) {
-        val camId = _selectedPtzCameraId.value ?: return
+    fun ptzFocus(speed: Float, cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
+        _selectedPtzCameraId.value = camId
         viewModelScope.launch {
-            val cam = repository.getCameraDecrypted(camId) ?: return@launch
-            if (cam.onvifServiceUrl.isBlank()) {
+            var cam = repository.getCameraDecrypted(camId) ?: return@launch
+            if (cam.imagingServiceUrl.isBlank() && (cam.onvifServiceUrl.isNotBlank() || cam.supportsOnvif)) {
+                cam = inspectAndPersistOnvif(cam).first
+            }
+            val imagingUrl = cam.imagingServiceUrl.ifBlank {
+                if (cam.onvifServiceUrl.isNotBlank()) {
+                    cam.onvifServiceUrl.replace("device_service", "imaging_service")
+                } else ""
+            }
+            if (imagingUrl.isBlank()) {
                 _ptzFeedback.value = "Lấy nét yêu cầu dịch vụ ONVIF Imaging tương thích."
                 return@launch
             }
-            val imagingUrl = cam.onvifServiceUrl.replace("device_service", "imaging_service")
-            val token = cam.mainProfileToken.ifBlank { "VideoSource_1" }
+            val token = cam.videoSourceToken.ifBlank { cam.mainProfileToken.ifBlank { "VideoSource_1" } }
             OnvifPtzClient.moveFocus(imagingUrl, token, speed, cam.username, cam.passwordPlain, cam.certPinSha256)
                 .onSuccess { _ptzFeedback.value = if (speed > 0) "Lấy nét xa (Far)" else "Lấy nét gần (Near)" }
                 .onFailure { _ptzFeedback.value = it.message }
+        }
+    }
+
+    fun ptzFocusStop(cameraId: Long? = null) {
+        val camId = resolveTargetCameraId(cameraId) ?: return
+        viewModelScope.launch {
+            val cam = repository.getCameraDecrypted(camId) ?: return@launch
+            val imagingUrl = cam.imagingServiceUrl.ifBlank {
+                if (cam.onvifServiceUrl.isNotBlank()) {
+                    cam.onvifServiceUrl.replace("device_service", "imaging_service")
+                } else ""
+            }
+            if (imagingUrl.isBlank()) return@launch
+            val token = cam.videoSourceToken.ifBlank { cam.mainProfileToken.ifBlank { "VideoSource_1" } }
+            OnvifPtzClient.stopFocus(imagingUrl, token, cam.username, cam.passwordPlain, cam.certPinSha256)
         }
     }
 

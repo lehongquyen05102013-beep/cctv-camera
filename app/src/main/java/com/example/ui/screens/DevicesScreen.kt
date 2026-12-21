@@ -456,7 +456,10 @@ fun CameraEditorSheet(
     var subUrl by remember { mutableStateOf(initial?.subStreamUrl.orEmpty()) }
     var onvifUrl by remember { mutableStateOf(initial?.onvifServiceUrl.orEmpty()) }
     var ptzUrl by remember { mutableStateOf(initial?.ptzServiceUrl.orEmpty()) }
+    var imagingUrl by remember { mutableStateOf(initial?.imagingServiceUrl.orEmpty()) }
     var mainToken by remember { mutableStateOf(initial?.mainProfileToken.orEmpty()) }
+    var subToken by remember { mutableStateOf(initial?.subProfileToken.orEmpty()) }
+    var videoSourceToken by remember { mutableStateOf(initial?.videoSourceToken.orEmpty()) }
     var username by remember { mutableStateOf(initial?.username.orEmpty()) }
     var password by remember { mutableStateOf(initial?.passwordPlain.orEmpty()) }
     var certPin by remember { mutableStateOf(initial?.certPinSha256.orEmpty()) }
@@ -658,10 +661,22 @@ fun CameraEditorSheet(
                                         ptzUrl = it.ptzServiceUrl
                                         supportsPtz = true
                                     }
+                                    if (it.imagingServiceUrl.isNotBlank()) {
+                                        imagingUrl = it.imagingServiceUrl
+                                    }
                                     supportsPrivacyMask = it.supportsPrivacyMask
                                 }
-                                res.profiles.firstOrNull()?.let { mainToken = it.token }
-                                feedback = "Lấy thông tin ONVIF thành công (${res.profiles.size} profile)."
+                                if (res.ptzProfileToken.isNotBlank()) {
+                                    mainToken = res.ptzProfileToken
+                                } else {
+                                    res.profiles.firstOrNull()?.let { mainToken = it.token }
+                                }
+                                subToken = res.profiles.firstOrNull { it.token != mainToken }?.token.orEmpty()
+                                if (res.videoSourceToken.isNotBlank()) {
+                                    videoSourceToken = res.videoSourceToken
+                                }
+                                if (res.profiles.any { it.hasPtz }) supportsPtz = true
+                                feedback = "Đọc ONVIF thành công: ${res.diagnosticSummary.ifBlank { "${res.profiles.size} profile" }}"
                             } else {
                                 feedback = res.error
                             }
@@ -710,7 +725,10 @@ fun CameraEditorSheet(
                             subStreamUrl = subUrl.trim(),
                             onvifServiceUrl = onvifUrl.trim(),
                             ptzServiceUrl = ptzUrl.trim(),
+                            imagingServiceUrl = imagingUrl.trim(),
                             mainProfileToken = mainToken.trim(),
+                            subProfileToken = subToken.trim(),
+                            videoSourceToken = videoSourceToken.trim(),
                             username = username.trim(),
                             passwordPlain = password,
                             certPinSha256 = certPin.trim(),

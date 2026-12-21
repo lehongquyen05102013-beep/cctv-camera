@@ -1,7 +1,9 @@
 package com.example.rtsp
 
 import android.content.Context
+import android.net.TrafficStats
 import android.net.Uri
+import android.os.Process
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -15,6 +17,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicLong
 
 data class StreamTelemetry(
     val isPlaying: Boolean = false,
@@ -30,6 +34,95 @@ data class StreamTelemetry(
 )
 
 /**
+ * Measures real per-stream live bitrate (kbps) from kernel socket RX bytes via TrafficStats,
+ * avoiding unreliable Media3 SDP `format.peakBitrate` ceilings (which often report ~50 Mbps).
+ */
+internal object StreamBitrateTracker {
+    private const val MIN_SAMPLE_INTERVAL_MS = 900L
+    private const val MAX_SINGLE_STREAM_KBPS = 25_000
+    private const val SMOOTHING_WINDOW = 4
+
+    private val uid = Process.myUid()
+    private val activeWeights = linkedMapOf<Long, Double>()
+    private val smoothedHistory = mutableMapOf<Long, ArrayDeque<Int>>()
+    private val currentKbps = mutableMapOf<Long, Int>()
+
+    private var lastSampleTimeMs = 0L
+    private var lastTotalRxBytes = TrafficStats.UNSUPPORTED.toLong()
+    private var lastTotalKbps = 0
+
+    @Synchronized
+    fun updateStream(streamId: Long, isActive: Boolean, width: Int, height: Int, fps: Float) {
+        if (!isActive) {
+            removeStream(streamId)
+            return
+        }
+        val pixels = if (width > 0 && height > 0) width.toDouble() * height.toDouble() else 921_600.0
+        val effFps = if (fps >= 1f) fps.toDouble() else 15.0
+        activeWeights[streamId] = (pixels * effFps).coerceAtLeast(1.0)
+    }
+
+    @Synchronized
+    fun removeStream(streamId: Long) {
+        activeWeights.remove(streamId)
+        smoothedHistory.remove(streamId)
+        currentKbps.remove(streamId)
+        if (activeWeights.isEmpty()) {
+            lastSampleTimeMs = 0L
+            lastTotalRxBytes = TrafficStats.UNSUPPORTED.toLong()
+            lastTotalKbps = 0
+        }
+    }
+
+    /**
+     * Returns smoothed kbps for [streamId], or `null` if TrafficStats is unsupported on this device.
+     */
+    @Synchronized
+    fun sampleStreamKbps(streamId: Long, nowMs: Long = System.currentTimeMillis()): Int? {
+        val totalRx = TrafficStats.getUidRxBytes(uid)
+        if (totalRx == TrafficStats.UNSUPPORTED.toLong() || totalRx < 0L) {
+            return null
+        }
+
+        if (activeWeights.isEmpty() || !activeWeights.containsKey(streamId)) {
+            return 0
+        }
+
+        if (lastSampleTimeMs == 0L || lastTotalRxBytes < 0L || totalRx < lastTotalRxBytes) {
+            lastSampleTimeMs = nowMs
+            lastTotalRxBytes = totalRx
+            return currentKbps[streamId] ?: 0
+        }
+
+        val elapsedMs = nowMs - lastSampleTimeMs
+        if (elapsedMs >= MIN_SAMPLE_INTERVAL_MS) {
+            val deltaBytes = totalRx - lastTotalRxBytes
+            val totalKbps = ((deltaBytes * 8.0) / elapsedMs.toDouble()).toInt().coerceAtLeast(0)
+            lastSampleTimeMs = nowMs
+            lastTotalRxBytes = totalRx
+            lastTotalKbps = totalKbps
+
+            val sumWeight = activeWeights.values.sum().coerceAtLeast(1.0)
+            val maxAllowedTotal = MAX_SINGLE_STREAM_KBPS * activeWeights.size
+            if (totalKbps <= maxAllowedTotal) {
+                activeWeights.forEach { (id, weight) ->
+                    val shareKbps = (totalKbps * (weight / sumWeight))
+                        .toInt()
+                        .coerceIn(0, MAX_SINGLE_STREAM_KBPS)
+                    val deque = smoothedHistory.getOrPut(id) { ArrayDeque() }
+                    deque.addLast(shareKbps)
+                    while (deque.size > SMOOTHING_WINDOW) deque.removeFirst()
+                    val avg = if (deque.isEmpty()) 0 else (deque.sum() / deque.size)
+                    currentKbps[id] = avg
+                }
+            }
+        }
+
+        return currentKbps[streamId] ?: 0
+    }
+}
+
+/**
  * Lifecycle-aware wrapper around a Media3 ExoPlayer configured for low-latency RTSP live streams.
  */
 @OptIn(UnstableApi::class)
@@ -38,6 +131,7 @@ class RtspStreamController(
     private val forceTcp: Boolean = true
 ) {
     private val appContext = context.applicationContext
+    private val trackerId = nextId.getAndIncrement()
     private var lastCountersTimeMs = 0L
     private var lastRenderedBuffers = 0
 
@@ -59,15 +153,32 @@ class RtspStreamController(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     val isBuffering = playbackState == Player.STATE_BUFFERING
                     val isReady = playbackState == Player.STATE_READY
+                    val isPlayingNow = isReady && playWhenReady
+                    if (!isPlayingNow && !isBuffering) {
+                        StreamBitrateTracker.removeStream(trackerId)
+                    }
                     _telemetry.value = _telemetry.value.copy(
                         isBuffering = isBuffering,
-                        isPlaying = isReady && playWhenReady,
+                        isPlaying = isPlayingNow,
+                        bitrateKbps = if (isPlayingNow || isBuffering) _telemetry.value.bitrateKbps else 0,
                         errorMessage = if (isReady) "" else _telemetry.value.errorMessage
                     )
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    _telemetry.value = _telemetry.value.copy(isPlaying = isPlaying)
+                    if (!isPlaying) {
+                        StreamBitrateTracker.updateStream(
+                            streamId = trackerId,
+                            isActive = false,
+                            width = 0,
+                            height = 0,
+                            fps = 0f
+                        )
+                    }
+                    _telemetry.value = _telemetry.value.copy(
+                        isPlaying = isPlaying,
+                        bitrateKbps = if (isPlaying) _telemetry.value.bitrateKbps else 0
+                    )
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -82,10 +193,12 @@ class RtspStreamController(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    StreamBitrateTracker.removeStream(trackerId)
                     val cause = error.cause?.message ?: error.message ?: "Lỗi phát luồng RTSP"
                     _telemetry.value = _telemetry.value.copy(
                         isPlaying = false,
                         isBuffering = false,
+                        bitrateKbps = 0,
                         errorMessage = "${error.errorCodeName}: ${cause.take(120)}"
                     )
                 }
@@ -94,9 +207,11 @@ class RtspStreamController(
 
     fun startStream(authenticatedRtspUrl: String) {
         if (authenticatedRtspUrl.isBlank()) {
+            StreamBitrateTracker.removeStream(trackerId)
             _telemetry.value = _telemetry.value.copy(
                 isPlaying = false,
                 isBuffering = false,
+                bitrateKbps = 0,
                 errorMessage = "Thiếu URL luồng RTSP"
             )
             return
@@ -107,8 +222,12 @@ class RtspStreamController(
             .setTimeoutMs(8_000L)
             .createMediaSource(mediaItem)
 
+        lastCountersTimeMs = 0L
+        lastRenderedBuffers = 0
+        StreamBitrateTracker.updateStream(trackerId, isActive = true, width = 0, height = 0, fps = 0f)
         _telemetry.value = _telemetry.value.copy(
             isBuffering = true,
+            bitrateKbps = 0,
             errorMessage = ""
         )
         player.setMediaSource(mediaSource)
@@ -117,13 +236,16 @@ class RtspStreamController(
     }
 
     /**
-     * Pulls real decoder counters (FPS, dropped frames, format bitrate) from Media3.
+     * Pulls real decoder counters (FPS, dropped frames) and kernel-level RX bitrate (kbps).
      */
     fun pollMetrics() {
         val counters = player.videoDecoderCounters
         val format = player.videoFormat
         val now = System.currentTimeMillis()
-        var fps = _telemetry.value.fps
+        val cur = _telemetry.value
+        var fps = cur.fps
+        var dropped = cur.droppedFrames
+
         if (counters != null) {
             counters.ensureUpdated()
             val rendered = counters.renderedOutputBufferCount
@@ -142,24 +264,46 @@ class RtspStreamController(
             if (fps <= 0.1f && format != null && format.frameRate > 0f) {
                 fps = format.frameRate
             }
-            val bitrateKbps = when {
-                format != null && format.bitrate > 0 -> format.bitrate / 1000
-                format != null && format.peakBitrate > 0 -> format.peakBitrate / 1000
-                else -> _telemetry.value.bitrateKbps
-            }
-            _telemetry.value = _telemetry.value.copy(
-                fps = fps,
-                bitrateKbps = bitrateKbps,
-                droppedFrames = counters.droppedBufferCount,
-                lastFrameTimestampMs = if (fps > 0.2f) now else _telemetry.value.lastFrameTimestampMs
-            )
+            dropped = counters.droppedBufferCount
         }
+
+        val active = cur.isPlaying || cur.isBuffering
+        StreamBitrateTracker.updateStream(
+            streamId = trackerId,
+            isActive = active,
+            width = cur.width,
+            height = cur.height,
+            fps = fps
+        )
+
+        val measuredKbps = if (active) StreamBitrateTracker.sampleStreamKbps(trackerId, now) else 0
+        // Fallback ONLY if TrafficStats is unsupported AND Media3 reports a sane average bitrate (never peakBitrate).
+        val bitrateKbps = when {
+            measuredKbps != null -> measuredKbps
+            !active -> 0
+            format != null && format.averageBitrate in SANE_MIN_BPS..SANE_MAX_BPS -> format.averageBitrate / 1000
+            else -> cur.bitrateKbps
+        }
+
+        _telemetry.value = cur.copy(
+            fps = fps,
+            bitrateKbps = bitrateKbps,
+            droppedFrames = dropped,
+            lastFrameTimestampMs = if (fps > 0.2f) now else cur.lastFrameTimestampMs
+        )
     }
 
     fun release() {
+        StreamBitrateTracker.removeStream(trackerId)
         runCatching {
             player.stop()
             player.release()
         }
+    }
+
+    companion object {
+        private val nextId = AtomicLong(1L)
+        private const val SANE_MIN_BPS = 32_000
+        private const val SANE_MAX_BPS = 16_000_000
     }
 }

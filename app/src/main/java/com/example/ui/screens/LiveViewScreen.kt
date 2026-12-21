@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ControlCamera
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -83,6 +84,7 @@ import com.example.rtsp.RtspStreamController
 import com.example.security.UrlValidator
 import com.example.ui.VmsViewModel
 import com.example.ui.components.EmptyCamerasHero
+import com.example.ui.components.LivePtzDock
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.CautionAmber
 import com.example.ui.theme.SignalEmerald
@@ -118,6 +120,11 @@ fun LiveViewScreen(
     var layoutNameInput by remember { mutableStateOf("") }
     var nowClock by remember { mutableStateOf(currentClockString()) }
     var isLandscape by remember { mutableStateOf(false) }
+    var showPtzDock by remember { mutableStateOf(false) }
+    var selectedCameraId by remember { mutableStateOf<Long?>(null) }
+
+    val ptzSpeed by viewModel.ptzSpeed.collectAsStateWithLifecycle()
+    val ptzFeedback by viewModel.ptzFeedback.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -146,6 +153,18 @@ fun LiveViewScreen(
         if (orderedCameras.isEmpty()) emptyList()
         else orderedCameras.drop(startIdx).take(effectiveSlots)
     }
+
+    val activePtzCamera = remember(selectedCameraId, pageCameras, orderedCameras) {
+        pageCameras.firstOrNull { it.id == selectedCameraId }
+            ?: orderedCameras.firstOrNull { it.id == selectedCameraId }
+            ?: pageCameras.firstOrNull { it.supportsPtz }
+            ?: pageCameras.firstOrNull()
+    }
+    val activePresetsFlow = remember(activePtzCamera?.id) {
+        activePtzCamera?.let { viewModel.observePresets(it.id) }
+    }
+    val activePresets by (activePresetsFlow?.collectAsStateWithLifecycle(initialValue = emptyList())
+        ?: remember { mutableStateOf(emptyList()) })
 
     Column(
         modifier = Modifier
@@ -232,6 +251,19 @@ fun LiveViewScreen(
                         }) {
                             Icon(Icons.Default.ScreenRotation, "Xoay ngang tự động")
                         }
+                        FilterChip(
+                            selected = showPtzDock,
+                            onClick = {
+                                if (!showPtzDock && activePtzCamera != null) {
+                                    selectedCameraId = activePtzCamera.id
+                                    viewModel.selectPtzCamera(activePtzCamera.id)
+                                }
+                                showPtzDock = !showPtzDock
+                            },
+                            leadingIcon = { Icon(Icons.Default.ControlCamera, null, Modifier.size(16.dp)) },
+                            label = { Text("PTZ") },
+                            modifier = Modifier.testTag("live_ptz_toggle")
+                        )
                         IconButton(
                             onClick = { viewModel.setFullscreen(!isFullscreen) },
                             modifier = Modifier.testTag("live_fullscreen_button")
@@ -272,8 +304,26 @@ fun LiveViewScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = SignalEmerald
                 )
-                IconButton(onClick = { viewModel.setFullscreen(false) }) {
-                    Icon(Icons.Default.FullscreenExit, "Thoát toàn màn hình", tint = Color.White)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            if (!showPtzDock && activePtzCamera != null) {
+                                selectedCameraId = activePtzCamera.id
+                                viewModel.selectPtzCamera(activePtzCamera.id)
+                            }
+                            showPtzDock = !showPtzDock
+                        },
+                        modifier = Modifier.testTag("live_fullscreen_ptz_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.ControlCamera,
+                            contentDescription = "Bật/tắt bảng PTZ",
+                            tint = if (showPtzDock) TelemetryCyan else Color.White
+                        )
+                    }
+                    IconButton(onClick = { viewModel.setFullscreen(false) }) {
+                        Icon(Icons.Default.FullscreenExit, "Thoát toàn màn hình", tint = Color.White)
+                    }
                 }
             }
         }
@@ -310,60 +360,116 @@ fun LiveViewScreen(
                 }
             }
         } else {
-            // Live Camera Grid
+            // Live Camera Grid + Docked PTZ Panel
             val rows = (0 until effectiveSlots).chunked(effectiveCols)
-            LazyColumn(
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
-                items(rows.size) { rowIndex ->
-                    val rowSlots = rows[rowIndex]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        rowSlots.forEach { slotIndex ->
-                            val cam = pageCameras.getOrNull(slotIndex)
-                            val globalIdx = startIdx + slotIndex
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(if (effectiveCols == 1) 16f / 10f else 16f / 11f)
+                        items(rows.size) { rowIndex ->
+                            val rowSlots = rows[rowIndex]
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (cam != null) {
-                                    LiveCameraTile(
-                                        camera = cam,
-                                        slotIndex = slotIndex,
-                                        clockText = nowClock,
-                                        streamQuality = streamQuality,
-                                        lowBandwidth = lowBandwidth,
-                                        preferTcpRtsp = preferTcpRtsp,
-                                        privacyMaskPreview = privacyMaskPreview,
-                                        isSwapSelected = swapFirstIndex == globalIdx,
-                                        isRecording = recordingCameraId == cam.id,
-                                        viewModel = viewModel,
-                                        onRequestSwap = {
-                                            val first = swapFirstIndex
-                                            if (first == null) {
-                                                swapFirstIndex = globalIdx
-                                            } else {
-                                                viewModel.swapCameraSlots(first, globalIdx)
-                                                swapFirstIndex = null
-                                            }
-                                        },
-                                        onMaximize = {
-                                            viewModel.setGridMode(GridMode.SINGLE)
-                                            viewModel.swapCameraSlots(0, globalIdx)
+                                rowSlots.forEach { slotIndex ->
+                                    val cam = pageCameras.getOrNull(slotIndex)
+                                    val globalIdx = startIdx + slotIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(if (effectiveCols == 1) 16f / 10f else 16f / 11f)
+                                    ) {
+                                        if (cam != null) {
+                                            LiveCameraTile(
+                                                camera = cam,
+                                                slotIndex = slotIndex,
+                                                clockText = nowClock,
+                                                streamQuality = streamQuality,
+                                                lowBandwidth = lowBandwidth,
+                                                preferTcpRtsp = preferTcpRtsp,
+                                                privacyMaskPreview = privacyMaskPreview,
+                                                isSelected = activePtzCamera?.id == cam.id && showPtzDock,
+                                                isSwapSelected = swapFirstIndex == globalIdx,
+                                                isRecording = recordingCameraId == cam.id,
+                                                viewModel = viewModel,
+                                                onSelect = {
+                                                    selectedCameraId = cam.id
+                                                    viewModel.selectPtzCamera(cam.id)
+                                                },
+                                                onRequestSwap = {
+                                                    val first = swapFirstIndex
+                                                    if (first == null) {
+                                                        swapFirstIndex = globalIdx
+                                                    } else {
+                                                        viewModel.swapCameraSlots(first, globalIdx)
+                                                        swapFirstIndex = null
+                                                    }
+                                                },
+                                                onMaximize = {
+                                                    selectedCameraId = cam.id
+                                                    viewModel.selectPtzCamera(cam.id)
+                                                    viewModel.setGridMode(GridMode.SINGLE)
+                                                    viewModel.swapCameraSlots(0, globalIdx)
+                                                }
+                                            )
+                                        } else {
+                                            EmptySlotTile(slotNumber = slotIndex + 1, onClick = onOpenAddCamera)
                                         }
-                                    )
-                                } else {
-                                    EmptySlotTile(slotNumber = slotIndex + 1, onClick = onOpenAddCamera)
+                                    }
                                 }
                             }
                         }
                     }
+
+                    if (showPtzDock && !isFullscreen && activePtzCamera != null) {
+                        LivePtzDock(
+                            camera = activePtzCamera,
+                            presets = activePresets,
+                            ptzSpeed = ptzSpeed,
+                            ptzFeedback = ptzFeedback,
+                            onMove = { p, t, z -> viewModel.ptzMove(p, t, z, activePtzCamera.id) },
+                            onStop = { viewModel.ptzStop(activePtzCamera.id) },
+                            onFocus = { spd -> viewModel.ptzFocus(spd, activePtzCamera.id) },
+                            onFocusStop = { viewModel.ptzFocusStop(activePtzCamera.id) },
+                            onHome = { save -> viewModel.ptzHome(saveAsHome = save, cameraId = activePtzCamera.id) },
+                            onSpeedChange = { viewModel.setPtzSpeed(it) },
+                            onRefreshOnvif = { viewModel.refreshCameraOnvif(activePtzCamera.id) },
+                            onGotoPreset = { viewModel.ptzGotoPreset(it, activePtzCamera.id) },
+                            onSavePreset = { viewModel.ptzSavePreset(it, activePtzCamera.id) },
+                            onClose = { showPtzDock = false }
+                        )
+                    }
+                }
+
+                if (showPtzDock && isFullscreen && activePtzCamera != null) {
+                    LivePtzDock(
+                        camera = activePtzCamera,
+                        presets = activePresets,
+                        ptzSpeed = ptzSpeed,
+                        ptzFeedback = ptzFeedback,
+                        onMove = { p, t, z -> viewModel.ptzMove(p, t, z, activePtzCamera.id) },
+                        onStop = { viewModel.ptzStop(activePtzCamera.id) },
+                        onFocus = { spd -> viewModel.ptzFocus(spd, activePtzCamera.id) },
+                        onFocusStop = { viewModel.ptzFocusStop(activePtzCamera.id) },
+                        onHome = { save -> viewModel.ptzHome(saveAsHome = save, cameraId = activePtzCamera.id) },
+                        onSpeedChange = { viewModel.setPtzSpeed(it) },
+                        onRefreshOnvif = { viewModel.refreshCameraOnvif(activePtzCamera.id) },
+                        onGotoPreset = { viewModel.ptzGotoPreset(it, activePtzCamera.id) },
+                        onSavePreset = { viewModel.ptzSavePreset(it, activePtzCamera.id) },
+                        onClose = { showPtzDock = false },
+                        translucent = true,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
                 }
             }
         }
@@ -409,9 +515,11 @@ private fun LiveCameraTile(
     lowBandwidth: Boolean,
     preferTcpRtsp: Boolean,
     privacyMaskPreview: Boolean,
+    isSelected: Boolean,
     isSwapSelected: Boolean,
     isRecording: Boolean,
     viewModel: VmsViewModel,
+    onSelect: () -> Unit,
     onRequestSwap: () -> Unit,
     onMaximize: () -> Unit
 ) {
@@ -485,7 +593,7 @@ private fun LiveCameraTile(
     }
 
     val borderColor = when {
-        isSwapSelected -> TelemetryCyan
+        isSwapSelected || isSelected -> TelemetryCyan
         isRecording -> AlertCrimson
         telemetry.isPlaying -> SignalEmerald.copy(alpha = 0.5f)
         else -> MaterialTheme.colorScheme.outlineVariant
@@ -496,9 +604,13 @@ private fun LiveCameraTile(
             .fillMaxSize()
             .clip(RoundedCornerShape(12.dp))
             .background(Color.Black)
-            .border(BorderStroke(if (isSwapSelected || isRecording) 2.dp else 1.dp, borderColor), RoundedCornerShape(12.dp))
+            .border(
+                BorderStroke(if (isSwapSelected || isSelected || isRecording) 2.dp else 1.dp, borderColor),
+                RoundedCornerShape(12.dp)
+            )
             .pointerInput(camera.id) {
                 detectTapGestures(
+                    onTap = { onSelect() },
                     onDoubleTap = {
                         zoomScale = if (zoomScale > 1.2f) 1f else 2.2f
                         if (zoomScale == 1f) {
@@ -649,7 +761,7 @@ private fun LiveCameraTile(
                 text = buildString {
                     if (telemetry.resolution.isNotBlank()) append(telemetry.resolution) else append(streamQuality.name)
                     if (telemetry.fps > 0f) append(" • ${"%.0f".format(telemetry.fps)}fps")
-                    if (telemetry.bitrateKbps > 0) append(" • ${telemetry.bitrateKbps}k")
+                    if (telemetry.bitrateKbps > 0) append(" • ${telemetry.bitrateKbps} kbps")
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.85f),

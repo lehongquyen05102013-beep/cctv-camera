@@ -59,6 +59,45 @@ interface CameraDao {
         checkedAt: Long,
         error: String
     )
+
+    @Query(
+        """
+        UPDATE cameras
+        SET ptzServiceUrl = :ptzServiceUrl,
+            imagingServiceUrl = :imagingServiceUrl,
+            mainProfileToken = :mainProfileToken,
+            subProfileToken = CASE WHEN :subProfileToken != '' THEN :subProfileToken ELSE subProfileToken END,
+            videoSourceToken = CASE WHEN :videoSourceToken != '' THEN :videoSourceToken ELSE videoSourceToken END,
+            mainStreamUrl = CASE WHEN :mainStreamUrl != '' THEN :mainStreamUrl ELSE mainStreamUrl END,
+            subStreamUrl = CASE WHEN :subStreamUrl != '' THEN :subStreamUrl ELSE subStreamUrl END,
+            supportsPtz = :supportsPtz,
+            supportsOnvif = 1,
+            supportsPrivacyMask = :supportsPrivacyMask,
+            manufacturer = CASE WHEN :manufacturer != '' THEN :manufacturer ELSE manufacturer END,
+            model = CASE WHEN :model != '' THEN :model ELSE model END,
+            firmware = CASE WHEN :firmware != '' THEN :firmware ELSE firmware END,
+            serialNumber = CASE WHEN :serialNumber != '' THEN :serialNumber ELSE serialNumber END,
+            hardwareId = CASE WHEN :hardwareId != '' THEN :hardwareId ELSE hardwareId END
+        WHERE id = :id
+        """
+    )
+    suspend fun updateOnvifMetadata(
+        id: Long,
+        ptzServiceUrl: String,
+        imagingServiceUrl: String,
+        mainProfileToken: String,
+        subProfileToken: String,
+        videoSourceToken: String,
+        mainStreamUrl: String,
+        subStreamUrl: String,
+        supportsPtz: Boolean,
+        supportsPrivacyMask: Boolean,
+        manufacturer: String,
+        model: String,
+        firmware: String,
+        serialNumber: String,
+        hardwareId: String
+    )
 }
 
 @Dao

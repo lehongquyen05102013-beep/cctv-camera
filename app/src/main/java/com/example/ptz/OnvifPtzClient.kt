@@ -1,6 +1,9 @@
 package com.example.ptz
 
+import com.example.onvif.OnvifDiscoveryClient
 import com.example.onvif.OnvifSoapClient
+import java.util.Locale
+import kotlin.math.abs
 
 data class PtzRemotePreset(
     val token: String,
@@ -15,10 +18,23 @@ data class PtzStatusReport(
 )
 
 /**
- * Real ONVIF PTZ SOAP 1.2 commands (ContinuousMove, Stop, Home, Presets, Status, Focus).
+ * Real ONVIF PTZ SOAP client (ContinuousMove, Stop, Home, Presets, Status, Focus/Stop).
  * Never fakes movement on cameras lacking an ONVIF PTZ service endpoint.
  */
 object OnvifPtzClient {
+    private const val ACTION_CONTINUOUS_MOVE = "http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove"
+    private const val ACTION_STOP = "http://www.onvif.org/ver20/ptz/wsdl/Stop"
+    private const val ACTION_GOTO_HOME = "http://www.onvif.org/ver20/ptz/wsdl/GotoHomePosition"
+    private const val ACTION_SET_HOME = "http://www.onvif.org/ver20/ptz/wsdl/SetHomePosition"
+    private const val ACTION_SET_PRESET = "http://www.onvif.org/ver20/ptz/wsdl/SetPreset"
+    private const val ACTION_GOTO_PRESET = "http://www.onvif.org/ver20/ptz/wsdl/GotoPreset"
+    private const val ACTION_REMOVE_PRESET = "http://www.onvif.org/ver20/ptz/wsdl/RemovePreset"
+    private const val ACTION_GET_PRESETS = "http://www.onvif.org/ver20/ptz/wsdl/GetPresets"
+    private const val ACTION_GET_STATUS = "http://www.onvif.org/ver20/ptz/wsdl/GetStatus"
+    private const val ACTION_IMAGING_MOVE = "http://www.onvif.org/ver20/imaging/wsdl/Move"
+    private const val ACTION_IMAGING_STOP = "http://www.onvif.org/ver20/imaging/wsdl/Stop"
+
+    private fun fmt(v: Float): String = String.format(Locale.US, "%.2f", v.coerceIn(-1f, 1f))
 
     suspend fun continuousMove(
         ptzServiceUrl: String,
@@ -30,17 +46,37 @@ object OnvifPtzClient {
         zoom: Float,
         certPinSha256: String? = null
     ): Result<Unit> {
+        val hasPanTilt = abs(pan) > 0.001f || abs(tilt) > 0.001f
+        val hasZoom = abs(zoom) > 0.001f
+        val velocityParts = buildString {
+            if (hasPanTilt) {
+                append("""<tt:PanTilt x="${fmt(pan)}" y="${fmt(tilt)}"/>""")
+            }
+            if (hasZoom) {
+                append("""<tt:Zoom x="${fmt(zoom)}"/>""")
+            }
+            if (!hasPanTilt && !hasZoom) {
+                append("""<tt:PanTilt x="0.00" y="0.00"/>""")
+            }
+        }
         val body = """
             <tptz:ContinuousMove xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"
                                  xmlns:tt="http://www.onvif.org/ver10/schema">
               <tptz:ProfileToken>${OnvifSoapClient.xmlEscape(profileToken)}</tptz:ProfileToken>
               <tptz:Velocity>
-                <tt:PanTilt x="${pan.coerceIn(-1f, 1f)}" y="${tilt.coerceIn(-1f, 1f)}"/>
-                <tt:Zoom x="${zoom.coerceIn(-1f, 1f)}"/>
+                $velocityParts
               </tptz:Velocity>
+              <tptz:Timeout>PT2S</tptz:Timeout>
             </tptz:ContinuousMove>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_CONTINUOUS_MOVE
+        ).map { }
     }
 
     suspend fun stop(
@@ -57,7 +93,14 @@ object OnvifPtzClient {
               <tptz:Zoom>true</tptz:Zoom>
             </tptz:Stop>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_STOP
+        ).map { }
     }
 
     suspend fun gotoHome(
@@ -72,7 +115,14 @@ object OnvifPtzClient {
               <tptz:ProfileToken>${OnvifSoapClient.xmlEscape(profileToken)}</tptz:ProfileToken>
             </tptz:GotoHomePosition>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_GOTO_HOME
+        ).map { }
     }
 
     suspend fun setHome(
@@ -87,7 +137,14 @@ object OnvifPtzClient {
               <tptz:ProfileToken>${OnvifSoapClient.xmlEscape(profileToken)}</tptz:ProfileToken>
             </tptz:SetHomePosition>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_SET_HOME
+        ).map { }
     }
 
     suspend fun setPreset(
@@ -104,7 +161,14 @@ object OnvifPtzClient {
               <tptz:PresetName>${OnvifSoapClient.xmlEscape(presetName)}</tptz:PresetName>
             </tptz:SetPreset>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { xml ->
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_SET_PRESET
+        ).map { xml ->
             OnvifSoapClient.extract(xml, "PresetToken").ifBlank { presetName }
         }
     }
@@ -123,7 +187,14 @@ object OnvifPtzClient {
               <tptz:PresetToken>${OnvifSoapClient.xmlEscape(presetToken)}</tptz:PresetToken>
             </tptz:GotoPreset>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_GOTO_PRESET
+        ).map { }
     }
 
     suspend fun removePreset(
@@ -140,7 +211,14 @@ object OnvifPtzClient {
               <tptz:PresetToken>${OnvifSoapClient.xmlEscape(presetToken)}</tptz:PresetToken>
             </tptz:RemovePreset>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_REMOVE_PRESET
+        ).map { }
     }
 
     suspend fun getPresets(
@@ -155,13 +233,21 @@ object OnvifPtzClient {
               <tptz:ProfileToken>${OnvifSoapClient.xmlEscape(profileToken)}</tptz:ProfileToken>
             </tptz:GetPresets>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { xml ->
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_GET_PRESETS
+        ).map { xml ->
             val regex = Regex(
-                "<(?:[a-zA-Z0-9_-]+:)?Preset\\s+[^>]*token=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</(?:[a-zA-Z0-9_-]+:)?Preset>",
+                "<(?:[a-zA-Z0-9_-]+:)?Preset\\s+([^>]*)>([\\s\\S]*?)</(?:[a-zA-Z0-9_-]+:)?Preset>",
                 RegexOption.IGNORE_CASE
             )
-            regex.findAll(xml).map { m ->
-                val token = m.groupValues[1]
+            regex.findAll(xml).mapNotNull { m ->
+                val token = OnvifDiscoveryClient.extractAttribute(m.groupValues[1], "token")
+                if (token.isBlank()) return@mapNotNull null
                 val name = OnvifSoapClient.extract(m.groupValues[2], "Name").ifBlank { token }
                 PtzRemotePreset(token = token, name = name)
             }.toList()
@@ -180,11 +266,22 @@ object OnvifPtzClient {
               <tptz:ProfileToken>${OnvifSoapClient.xmlEscape(profileToken)}</tptz:ProfileToken>
             </tptz:GetStatus>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(ptzServiceUrl, username, password, body, certPinSha256).map { xml ->
-            val pan = Regex("PanTilt[^>]*x=\"([^\"]+)\"").find(xml)?.groupValues?.getOrNull(1)?.toFloatOrNull()
-            val tilt = Regex("PanTilt[^>]*y=\"([^\"]+)\"").find(xml)?.groupValues?.getOrNull(1)?.toFloatOrNull()
-            val zoom = Regex("Zoom[^>]*x=\"([^\"]+)\"").find(xml)?.groupValues?.getOrNull(1)?.toFloatOrNull()
-            val move = OnvifSoapClient.extract(xml, "PanTilt").ifBlank { "Sẵn sàng" }
+        return OnvifSoapClient.callSoap(
+            url = ptzServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_GET_STATUS
+        ).map { xml ->
+            val pan = Regex("PanTilt[^>]*x=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .find(xml)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val tilt = Regex("PanTilt[^>]*y=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .find(xml)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val zoom = Regex("Zoom[^>]*x=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .find(xml)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val moveBlock = OnvifDiscoveryClient.extractTag(xml, "MoveStatus") ?: xml
+            val move = OnvifSoapClient.extract(moveBlock, "PanTilt").ifBlank { "Sẵn sàng" }
             PtzStatusReport(pan = pan, tilt = tilt, zoom = zoom, moveStatus = move)
         }
     }
@@ -203,11 +300,40 @@ object OnvifPtzClient {
               <timg:VideoSourceToken>${OnvifSoapClient.xmlEscape(videoSourceToken)}</timg:VideoSourceToken>
               <timg:Focus>
                 <tt:Continuous>
-                  <tt:Speed>${speed.coerceIn(-1f, 1f)}</tt:Speed>
+                  <tt:Speed>${fmt(speed)}</tt:Speed>
                 </tt:Continuous>
               </timg:Focus>
             </timg:Move>
         """.trimIndent()
-        return OnvifSoapClient.callSoap(imagingServiceUrl, username, password, body, certPinSha256).map { }
+        return OnvifSoapClient.callSoap(
+            url = imagingServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_IMAGING_MOVE
+        ).map { }
+    }
+
+    suspend fun stopFocus(
+        imagingServiceUrl: String,
+        videoSourceToken: String,
+        username: String,
+        password: String,
+        certPinSha256: String? = null
+    ): Result<Unit> {
+        val body = """
+            <timg:Stop xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl">
+              <timg:VideoSourceToken>${OnvifSoapClient.xmlEscape(videoSourceToken)}</timg:VideoSourceToken>
+            </timg:Stop>
+        """.trimIndent()
+        return OnvifSoapClient.callSoap(
+            url = imagingServiceUrl,
+            username = username,
+            password = password,
+            bodyXml = body,
+            certPinSha256 = certPinSha256,
+            soapAction = ACTION_IMAGING_STOP
+        ).map { }
     }
 }

@@ -19,8 +19,10 @@ data class CameraEntity(
     val subStreamUrl: String = "",
     val onvifServiceUrl: String = "",
     val ptzServiceUrl: String = "",
+    val imagingServiceUrl: String = "",
     val mainProfileToken: String = "",
     val subProfileToken: String = "",
+    val videoSourceToken: String = "",
     val username: String = "",
     /** Encrypted via Android Keystore AES-256-GCM. Never plaintext. */
     val encryptedPassword: String = "",

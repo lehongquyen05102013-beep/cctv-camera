@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.example.camera.CameraDevice
 import com.example.ptz.PtzStatusReport
 import com.example.ui.VmsViewModel
+import com.example.ui.components.PtzHoldSurface
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.CautionAmber
 import com.example.ui.theme.SignalEmerald
@@ -94,7 +95,7 @@ fun PtzControlScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Giao thức ONVIF PTZ SOAP 1.2 (ContinuousMove, Preset, Home, Focus)",
+                text = "Giao thức ONVIF PTZ SOAP 1.2 / 1.1 (tự đồng bộ giờ cam, nhấn giữ để xoay & thả để dừng)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -141,12 +142,21 @@ fun PtzControlScreen(
                     border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Lưu ý: Camera \"${selected.name}\" chưa có ONVIF PTZ Service URL. Dùng nút \"Đọc ONVIF\" trong phần sửa thiết bị để tự phát hiện PTZ nếu phần cứng hỗ trợ.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CautionAmber,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Camera \"${selected.name}\" chưa có ONVIF PTZ URL.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CautionAmber,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(onClick = { viewModel.refreshCameraOnvif(selected.id) }) {
+                            Text("Đọc ONVIF")
+                        }
+                    }
                 }
             }
         }
@@ -204,14 +214,14 @@ fun PtzControlScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PtzPadButton("↖", "Xoay lên trái", "ptz_up_left") { viewModel.ptzMove(-0.8f, 0.8f, 0f) }
-                        PtzIconButton(Icons.Default.KeyboardArrowUp, "Xoay lên", "ptz_up") { viewModel.ptzMove(0f, 1f, 0f) }
-                        PtzPadButton("↗", "Xoay lên phải", "ptz_up_right") { viewModel.ptzMove(0.8f, 0.8f, 0f) }
+                        PtzPadButton("↖", "Xoay lên trái", "ptz_up_left", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-0.8f, 0.8f, 0f, selected?.id) }
+                        PtzIconButton(Icons.Default.KeyboardArrowUp, "Xoay lên", "ptz_up", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0f, 1f, 0f, selected?.id) }
+                        PtzPadButton("↗", "Xoay lên phải", "ptz_up_right", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0.8f, 0.8f, 0f, selected?.id) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Xoay trái", "ptz_left") { viewModel.ptzMove(-1f, 0f, 0f) }
+                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Xoay trái", "ptz_left", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-1f, 0f, 0f, selected?.id) }
                         Surface(
-                            onClick = { viewModel.ptzStop() },
+                            onClick = { viewModel.ptzStop(selected?.id) },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier.size(64.dp).testTag("ptz_stop")
@@ -220,12 +230,12 @@ fun PtzControlScreen(
                                 Icon(Icons.Default.Stop, "Dừng PTZ", tint = MaterialTheme.colorScheme.error)
                             }
                         }
-                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Xoay phải", "ptz_right") { viewModel.ptzMove(1f, 0f, 0f) }
+                        PtzIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Xoay phải", "ptz_right", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(1f, 0f, 0f, selected?.id) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PtzPadButton("↙", "Xoay xuống trái", "ptz_down_left") { viewModel.ptzMove(-0.8f, -0.8f, 0f) }
-                        PtzIconButton(Icons.Default.KeyboardArrowDown, "Xoay xuống", "ptz_down") { viewModel.ptzMove(0f, -1f, 0f) }
-                        PtzPadButton("↘", "Xoay xuống phải", "ptz_down_right") { viewModel.ptzMove(0.8f, -0.8f, 0f) }
+                        PtzPadButton("↙", "Xoay xuống trái", "ptz_down_left", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(-0.8f, -0.8f, 0f, selected?.id) }
+                        PtzIconButton(Icons.Default.KeyboardArrowDown, "Xoay xuống", "ptz_down", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0f, -1f, 0f, selected?.id) }
+                        PtzPadButton("↘", "Xoay xuống phải", "ptz_down_right", onStop = { viewModel.ptzStop(selected?.id) }) { viewModel.ptzMove(0.8f, -0.8f, 0f, selected?.id) }
                     }
 
                     Spacer(Modifier.height(6.dp))
@@ -233,42 +243,66 @@ fun PtzControlScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = { viewModel.ptzMove(0f, 0f, 1f) },
+                        PtzHoldSurface(
+                            onPressStart = { viewModel.ptzMove(0f, 0f, 1f, selected?.id) },
+                            onPressEnd = { viewModel.ptzStop(selected?.id) },
+                            contentDescriptionText = "Zoom vào",
+                            testTagName = "ptz_zoom_in",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
-                            Icon(Icons.Default.ZoomIn, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Zoom +")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.ZoomIn, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Zoom +", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
-                        FilledTonalButton(
-                            onClick = { viewModel.ptzMove(0f, 0f, -1f) },
+                        PtzHoldSurface(
+                            onPressStart = { viewModel.ptzMove(0f, 0f, -1f, selected?.id) },
+                            onPressEnd = { viewModel.ptzStop(selected?.id) },
+                            contentDescriptionText = "Zoom ra",
+                            testTagName = "ptz_zoom_out",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
-                            Icon(Icons.Default.ZoomOut, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Zoom -")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.ZoomOut, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Zoom -", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { viewModel.ptzFocus(-0.5f) },
+                        PtzHoldSurface(
+                            onPressStart = { viewModel.ptzFocus(-0.5f, selected?.id) },
+                            onPressEnd = { viewModel.ptzFocusStop(selected?.id) },
+                            contentDescriptionText = "Lấy nét gần",
+                            testTagName = "ptz_focus_near",
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
-                            Icon(Icons.Default.CenterFocusStrong, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Nét gần")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CenterFocusStrong, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Nét gần", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
-                        OutlinedButton(
-                            onClick = { viewModel.ptzFocus(0.5f) },
+                        PtzHoldSurface(
+                            onPressStart = { viewModel.ptzFocus(0.5f, selected?.id) },
+                            onPressEnd = { viewModel.ptzFocusStop(selected?.id) },
+                            contentDescriptionText = "Lấy nét xa",
+                            testTagName = "ptz_focus_far",
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
-                            Icon(Icons.Default.CenterFocusStrong, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Nét xa")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CenterFocusStrong, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Nét xa", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                     Row(
@@ -413,29 +447,43 @@ fun PtzControlScreen(
 }
 
 @Composable
-private fun PtzPadButton(label: String, desc: String, tag: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
+private fun PtzPadButton(
+    label: String,
+    desc: String,
+    tag: String,
+    onStop: () -> Unit,
+    onStart: () -> Unit
+) {
+    PtzHoldSurface(
+        onPressStart = onStart,
+        onPressEnd = onStop,
+        contentDescriptionText = desc,
+        testTagName = tag,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.size(64.dp).testTag(tag)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.size(64.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.headlineSmall, color = TelemetryCyan)
-        }
+        Text(label, style = MaterialTheme.typography.headlineSmall, color = TelemetryCyan)
     }
 }
 
 @Composable
-private fun PtzIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, tag: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
+private fun PtzIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    tag: String,
+    onStop: () -> Unit,
+    onStart: () -> Unit
+) {
+    PtzHoldSurface(
+        onPressStart = onStart,
+        onPressEnd = onStop,
+        contentDescriptionText = desc,
+        testTagName = tag,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.size(64.dp).testTag(tag)
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(64.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, desc, tint = TelemetryCyan, modifier = Modifier.size(30.dp))
-        }
+        Icon(icon, null, tint = TelemetryCyan, modifier = Modifier.size(30.dp))
     }
 }

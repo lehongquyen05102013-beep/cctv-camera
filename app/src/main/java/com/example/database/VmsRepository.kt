@@ -148,6 +148,42 @@ class VmsRepository(private val db: VmsDatabase) {
         }
     }
 
+    suspend fun updateOnvifMetadata(
+        id: Long,
+        ptzServiceUrl: String,
+        imagingServiceUrl: String,
+        mainProfileToken: String,
+        subProfileToken: String,
+        videoSourceToken: String,
+        mainStreamUrl: String,
+        subStreamUrl: String,
+        supportsPtz: Boolean,
+        supportsPrivacyMask: Boolean,
+        manufacturer: String,
+        model: String,
+        firmware: String,
+        serialNumber: String,
+        hardwareId: String
+    ) = withContext(Dispatchers.IO) {
+        db.cameraDao().updateOnvifMetadata(
+            id = id,
+            ptzServiceUrl = ptzServiceUrl.trim(),
+            imagingServiceUrl = imagingServiceUrl.trim(),
+            mainProfileToken = mainProfileToken.trim(),
+            subProfileToken = subProfileToken.trim(),
+            videoSourceToken = videoSourceToken.trim(),
+            mainStreamUrl = mainStreamUrl.trim(),
+            subStreamUrl = subStreamUrl.trim(),
+            supportsPtz = supportsPtz,
+            supportsPrivacyMask = supportsPrivacyMask,
+            manufacturer = manufacturer.trim(),
+            model = model.trim(),
+            firmware = firmware.trim(),
+            serialNumber = serialNumber.trim(),
+            hardwareId = hardwareId.trim()
+        )
+    }
+
     suspend fun saveLayout(name: String, gridSlots: Int, cameraIds: List<Long>, rotationSeconds: Int) =
         withContext(Dispatchers.IO) {
             db.layoutDao().insert(
@@ -237,6 +273,10 @@ class VmsRepository(private val db: VmsDatabase) {
                     put("subStreamUrl", UrlValidator.maskCredentials(cam.subStreamUrl))
                     put("onvifServiceUrl", cam.onvifServiceUrl)
                     put("ptzServiceUrl", cam.ptzServiceUrl)
+                    put("imagingServiceUrl", cam.imagingServiceUrl)
+                    put("mainProfileToken", cam.mainProfileToken)
+                    put("subProfileToken", cam.subProfileToken)
+                    put("videoSourceToken", cam.videoSourceToken)
                     put("supportsPtz", cam.supportsPtz)
                     put("supportsOnvif", cam.supportsOnvif)
                     put("supportsPrivacyMask", cam.supportsPrivacyMask)
@@ -281,6 +321,10 @@ class VmsRepository(private val db: VmsDatabase) {
                     subStreamUrl = obj.optString("subStreamUrl").trim().replace("***:***@", ""),
                     onvifServiceUrl = obj.optString("onvifServiceUrl"),
                     ptzServiceUrl = obj.optString("ptzServiceUrl"),
+                    imagingServiceUrl = obj.optString("imagingServiceUrl"),
+                    mainProfileToken = obj.optString("mainProfileToken"),
+                    subProfileToken = obj.optString("subProfileToken"),
+                    videoSourceToken = obj.optString("videoSourceToken"),
                     supportsPtz = obj.optBoolean("supportsPtz", false),
                     supportsOnvif = obj.optBoolean("supportsOnvif", false),
                     supportsPrivacyMask = obj.optBoolean("supportsPrivacyMask", false),
@@ -323,8 +367,10 @@ class VmsRepository(private val db: VmsDatabase) {
         subStreamUrl = subStreamUrl,
         onvifServiceUrl = onvifServiceUrl,
         ptzServiceUrl = ptzServiceUrl,
+        imagingServiceUrl = imagingServiceUrl,
         mainProfileToken = mainProfileToken,
         subProfileToken = subProfileToken,
+        videoSourceToken = videoSourceToken,
         username = username,
         passwordPlain = "",
         hasEncryptedPassword = encryptedPassword.isNotEmpty(),
@@ -367,8 +413,10 @@ class VmsRepository(private val db: VmsDatabase) {
         subStreamUrl = subStreamUrl.trim(),
         onvifServiceUrl = onvifServiceUrl.trim(),
         ptzServiceUrl = ptzServiceUrl.trim(),
+        imagingServiceUrl = imagingServiceUrl.trim(),
         mainProfileToken = mainProfileToken.trim(),
         subProfileToken = subProfileToken.trim(),
+        videoSourceToken = videoSourceToken.trim(),
         username = username.trim(),
         encryptedPassword = encryptedPassword,
         certPinSha256 = certPinSha256.trim(),
