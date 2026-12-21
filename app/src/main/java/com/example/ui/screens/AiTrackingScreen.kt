@@ -194,18 +194,6 @@ fun AiTrackingScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (liveStats.thermalThrottled) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (liveStats.modelLoaded && liveStats.modelDetailLabel.isNotBlank()) {
-                        Text(
-                            text = buildString {
-                                append(liveStats.modelDetailLabel)
-                                if (liveStats.modelFormatLabel.isNotBlank() && liveStats.modelFormatLabel != "Chưa rõ") {
-                                    append(" • ${liveStats.modelFormatLabel}")
-                                }
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TelemetryCyan
-                        )
-                    }
                     if (liveStats.lastError.isNotBlank()) {
                         Text(
                             text = liveStats.lastError,
@@ -366,7 +354,7 @@ fun AiTrackingScreen(
         item {
             AiSectionCard(title = "Mô hình YOLO ONNX (On-Device)", icon = Icons.Default.Memory) {
                 Text(
-                    text = "Hỗ trợ đa dạng tệp .onnx (tối đa 350 MB): YOLOv3/v4/v5/v6/v7/v8/v9/v10/v11/v12/v26 (mọi cỡ n/s/m/l/x/c/e), YOLOX, YOLO-NAS, RT-DETR/DETR, YOLO-Seg (hộp), YOLO-Pose (người), bản NMS-free 6/7 cột và Split/EfficientNMS (2/3/4 đầu ra). Nhận cả FP32, FP16, UINT8, NCHW/NHWC, ảnh chữ nhật và tự đọc tên lớp trong metadata (bật 'Khác' nếu dùng model tùy chỉnh). Nếu chưa nạp .onnx, app dùng phát hiện chuyển động thật.",
+                    text = "Để nhận diện người/xe chuẩn và nhạy như AI camera chuyên dụng, hãy nạp yolo11n.onnx / yolov8n.onnx hoặc bản s (FP16). Nếu chưa nạp .onnx, app dùng phát hiện chuyển động thích ứng nền + ByteTrack (không giả nhãn).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -424,11 +412,37 @@ fun AiTrackingScreen(
         // Performance & sensitivity sliders
         item {
             AiSectionCard(title = "Hiệu năng, Độ nhạy & Vùng điều khiển", icon = Icons.Default.Speed) {
+                Text("Chế độ nhanh (áp dụng toàn bộ ngưỡng bắt mục tiêu & phản hồi PTZ)", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isTurbo = settings.aiConfidenceThreshold <= 0.31f && settings.autoTrackingSensitivity >= 8
+                    val isLowFp = settings.aiConfidenceThreshold >= 0.55f && settings.autoTrackingSensitivity <= 5
+                    FilterChip(
+                        selected = isTurbo,
+                        onClick = { viewModel.applyAiPreset("TURBO") },
+                        label = { Text("Siêu nhạy") },
+                        modifier = Modifier.testTag("ai_preset_turbo")
+                    )
+                    FilterChip(
+                        selected = !isTurbo && !isLowFp,
+                        onClick = { viewModel.applyAiPreset("BALANCED") },
+                        label = { Text("Cân bằng") },
+                        modifier = Modifier.testTag("ai_preset_balanced")
+                    )
+                    FilterChip(
+                        selected = isLowFp,
+                        onClick = { viewModel.applyAiPreset("LOW_FP") },
+                        label = { Text("Ít báo giả") },
+                        modifier = Modifier.testTag("ai_preset_low_fp")
+                    )
+                }
                 AiSliderRow(
                     label = "Độ tin cậy nhận diện (Confidence)",
                     valueText = "${(settings.aiConfidenceThreshold * 100).toInt()}%",
                     value = settings.aiConfidenceThreshold,
-                    range = 0.20f..0.90f,
+                    range = 0.15f..0.90f,
                     onChange = { viewModel.updateAiConfidenceThreshold(it) }
                 )
                 AiSliderRow(
@@ -442,7 +456,7 @@ fun AiTrackingScreen(
                     label = "Tốc độ phân tích AI (FPS)",
                     valueText = "${settings.aiAnalysisFps} fps",
                     value = settings.aiAnalysisFps.toFloat(),
-                    range = 1f..12f,
+                    range = 1f..15f,
                     onChange = { viewModel.updateAiAnalysisFps(it.toInt()) }
                 )
                 AiSliderRow(

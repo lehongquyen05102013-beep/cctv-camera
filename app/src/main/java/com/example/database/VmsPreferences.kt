@@ -208,7 +208,7 @@ class VmsPreferences(private val context: Context) {
     }
 
     suspend fun updateAutoTrackingDeadzone(value: Float) = context.vmsDataStore.edit {
-        it[Keys.AT_DEADZONE] = value.coerceIn(0.08f, 0.40f)
+        it[Keys.AT_DEADZONE] = value.coerceIn(0.05f, 0.40f)
     }
 
     suspend fun updateAutoTrackingMaxSpeed(value: Float) = context.vmsDataStore.edit {
@@ -216,7 +216,7 @@ class VmsPreferences(private val context: Context) {
     }
 
     suspend fun updateAutoTrackingCooldownMs(ms: Int) = context.vmsDataStore.edit {
-        it[Keys.AT_COOLDOWN_MS] = ms.coerceIn(400, 2500)
+        it[Keys.AT_COOLDOWN_MS] = ms.coerceIn(250, 2500)
     }
 
     suspend fun updateAutoTrackingInvertPan(invert: Boolean) = context.vmsDataStore.edit {
@@ -240,7 +240,7 @@ class VmsPreferences(private val context: Context) {
     }
 
     suspend fun updatePtzPulseMs(ms: Int) = context.vmsDataStore.edit {
-        it[Keys.PTZ_PULSE_MS] = ms.coerceIn(100, 600)
+        it[Keys.PTZ_PULSE_MS] = ms.coerceIn(90, 600)
     }
 
     suspend fun updateKeepScreenOnLive(enabled: Boolean) = context.vmsDataStore.edit {
@@ -279,11 +279,11 @@ class VmsPreferences(private val context: Context) {
     }
 
     suspend fun updateAiConfidenceThreshold(value: Float) = context.vmsDataStore.edit {
-        it[Keys.AI_CONFIDENCE] = value.coerceIn(0.20f, 0.90f)
+        it[Keys.AI_CONFIDENCE] = value.coerceIn(0.15f, 0.90f)
     }
 
     suspend fun updateAiAnalysisFps(fps: Int) = context.vmsDataStore.edit {
-        it[Keys.AI_FPS] = fps.coerceIn(1, 12)
+        it[Keys.AI_FPS] = fps.coerceIn(1, 15)
     }
 
     suspend fun updateAiInputSize(size: Int) = context.vmsDataStore.edit {
@@ -292,6 +292,30 @@ class VmsPreferences(private val context: Context) {
             640 -> 640
             else -> 320
         }
+    }
+
+    suspend fun applyAiProfile(
+        confidence: Float,
+        sensitivity: Int,
+        fps: Int,
+        inputSize: Int,
+        deadzone: Float,
+        cooldownMs: Int,
+        maxSpeed: Float,
+        pulseMs: Int
+    ) = context.vmsDataStore.edit {
+        it[Keys.AI_CONFIDENCE] = confidence.coerceIn(0.15f, 0.90f)
+        it[Keys.AT_SENSITIVITY] = sensitivity.coerceIn(1, 10)
+        it[Keys.AI_FPS] = fps.coerceIn(1, 15)
+        it[Keys.AI_INPUT_SIZE] = when (inputSize) {
+            416 -> 416
+            640 -> 640
+            else -> 320
+        }
+        it[Keys.AT_DEADZONE] = deadzone.coerceIn(0.05f, 0.40f)
+        it[Keys.AT_COOLDOWN_MS] = cooldownMs.coerceIn(250, 2500)
+        it[Keys.AT_MAX_SPEED] = maxSpeed.coerceIn(0.2f, 1.0f)
+        it[Keys.PTZ_PULSE_MS] = pulseMs.coerceIn(90, 600)
     }
 
     suspend fun updateAiUseNnapi(enabled: Boolean) = context.vmsDataStore.edit {

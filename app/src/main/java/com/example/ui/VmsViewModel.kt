@@ -844,7 +844,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         if (!allowByLegacy && !allowByAi) return
 
         val now = System.currentTimeMillis()
-        val minInterval = s.autoTrackingCooldownMs.toLong().coerceIn(400L, 4_000L)
+        val minInterval = s.autoTrackingCooldownMs.toLong().coerceIn(250L, 4_000L)
         if (now - lastAiPtzCommandAtMs < minInterval) return
         lastAiPtzCommandAtMs = now
 
@@ -857,7 +857,7 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val proto = effectiveTrackingProtocol(rawCam)
-            val pulseMs = s.ptzPulseMs.toLong().coerceIn(120L, 600L)
+            val pulseMs = s.ptzPulseMs.toLong().coerceIn(90L, 600L)
             val moved = executeDualMove(rawCam, pan, tilt, 0f, preferredOverride = proto)
             moved.onSuccess { label ->
                 _trackingStatusText.value = "Bám mục tiêu ($label): pan=${"%.2f".format(pan)} tilt=${"%.2f".format(tilt)}"
@@ -1448,6 +1448,49 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAiActiveModelPath(path: String) = viewModelScope.launch { prefs.updateAiActiveModelPath(path) }
     fun updateAiThermalThrottleEnabled(enabled: Boolean) = viewModelScope.launch { prefs.updateAiThermalThrottleEnabled(enabled) }
     fun updateAiControlZoneMargin(margin: Float) = viewModelScope.launch { prefs.updateAiControlZoneMargin(margin) }
+    fun applyAiPreset(profile: String) = viewModelScope.launch {
+        when (profile) {
+            "TURBO" -> {
+                prefs.applyAiProfile(
+                    confidence = 0.28f,
+                    sensitivity = 9,
+                    fps = 10,
+                    inputSize = 640,
+                    deadzone = 0.08f,
+                    cooldownMs = 400,
+                    maxSpeed = 0.85f,
+                    pulseMs = 150
+                )
+                showMessage("Đã bật chế độ Siêu nhạy (bắt xa, bám nhanh).")
+            }
+            "LOW_FP" -> {
+                prefs.applyAiProfile(
+                    confidence = 0.58f,
+                    sensitivity = 4,
+                    fps = 4,
+                    inputSize = 416,
+                    deadzone = 0.18f,
+                    cooldownMs = 1000,
+                    maxSpeed = 0.55f,
+                    pulseMs = 180
+                )
+                showMessage("Đã bật chế độ Ít báo giả.")
+            }
+            else -> {
+                prefs.applyAiProfile(
+                    confidence = 0.40f,
+                    sensitivity = 6,
+                    fps = 6,
+                    inputSize = 416,
+                    deadzone = 0.14f,
+                    cooldownMs = 700,
+                    maxSpeed = 0.65f,
+                    pulseMs = 160
+                )
+                showMessage("Đã bật chế độ Cân bằng.")
+            }
+        }
+    }
     fun clearAiHistory() = viewModelScope.launch {
         repository.clearAiHistory()
         showMessage("Đã xóa lịch sử nhận diện AI.")

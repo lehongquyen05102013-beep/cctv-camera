@@ -9,10 +9,10 @@ import kotlin.math.min
  */
 class ByteTracker(
     private val highThreshold: Float = 0.45f,
-    private val lowThreshold: Float = 0.15f,
-    private val matchIouThreshold: Float = 0.25f,
-    private val secondStageIouThreshold: Float = 0.35f,
-    private val maxLostFrames: Int = 24,
+    private val lowThreshold: Float = 0.10f,
+    private val matchIouThreshold: Float = 0.18f,
+    private val secondStageIouThreshold: Float = 0.25f,
+    private val maxLostFrames: Int = 28,
     private val minHitsToConfirm: Int = 2
 ) {
     private class KalmanTrack(
@@ -63,12 +63,19 @@ class ByteTracker(
             val measW = det.box.width.coerceAtLeast(0.01f)
             val measH = det.box.height.coerceAtLeast(0.01f)
 
-            val alpha = 0.65f // position gain
-            val beta = 0.35f  // velocity gain
             val dx = measCx - cx
             val dy = measCy - cy
             val dw = measW - w
             val dh = measH - h
+
+            // Adaptive gain: rock-steady on small jitter, snappy zero-lag on fast movement
+            val disp = kotlin.math.sqrt(dx * dx + dy * dy)
+            val alpha = when {
+                disp > 0.08f -> 0.82f
+                disp > 0.03f -> 0.68f
+                else -> 0.54f
+            }
+            val beta = if (disp > 0.06f) 0.48f else 0.32f
 
             cx = (cx + alpha * dx).coerceIn(0f, 1f)
             cy = (cy + alpha * dy).coerceIn(0f, 1f)
@@ -131,10 +138,11 @@ class ByteTracker(
         detections: List<Detection>,
         dynamicHighThreshold: Float = highThreshold,
         multiObject: Boolean = true,
-        preferredPrimaryId: Int? = null
+        preferredPrimaryId: Int? = null,
+        instantConfirm: Boolean = false
     ): Pair<List<TrackedObject>, List<TrackedObject>> {
-        val effHigh = dynamicHighThreshold.coerceIn(0.15f, 0.95f)
-        val effLow = min(lowThreshold, effHigh * 0.5f)
+        val effHigh = dynamicHighThreshold.coerceIn(0.12f, 0.95f)
+        val effLow = min(lowThreshold, effHigh * 0.45f)
 
         // 1. Predict all existing tracks forward
         tracks.forEach { it.predict() }
@@ -183,9 +191,14 @@ class ByteTracker(
         tracks.removeAll { it.timeSinceUpdate > maxLostFrames }
 
         val newlyConfirmed = mutableListOf<TrackedObject>()
+        val snapConfirmScore = max(0.45f, effHigh + 0.08f)
         val visibleTracks = tracks.filter {
-            (it.state == TrackState.TRACKED && (it.hits >= minHitsToConfirm || detections.size <= 2)) ||
-                (it.state == TrackState.LOST && it.hits >= minHitsToConfirm && it.timeSinceUpdate <= 6)
+            val isConfirmedNow = it.hits >= minHitsToConfirm ||
+                instantConfirm ||
+                it.confidence >= snapConfirmScore ||
+                detections.size <= 3
+            (it.state == TrackState.TRACKED && isConfirmedNow) ||
+                (it.state == TrackState.LOST && it.hits >= minHitsToConfirm && it.timeSinceUpdate <= 8)
         }
 
         // Pick primary target (keep sticky lock on preferredPrimaryId while present)
@@ -204,7 +217,8 @@ class ByteTracker(
             }
             .map { tr ->
                 val snap = tr.toSnapshot(isPrimary = tr.trackId == primaryTrackId)
-                if (!tr.confirmedEmitted && tr.hits >= minHitsToConfirm && tr.state == TrackState.TRACKED) {
+                val readyForHistory = tr.hits >= minHitsToConfirm || (instantConfirm && tr.confidence >= snapConfirmScore)
+                if (!tr.confirmedEmitted && readyForHistory && tr.state == TrackState.TRACKED) {
                     tr.confirmedEmitted = true
                     newlyConfirmed.add(snap)
                 }
@@ -228,6 +242,7 @@ class ByteTracker(
     /**
      * Optimal IoU assignment using Kuhn-Munkres (Hungarian) algorithm when compact,
      * falling back to greedy global-max IoU for unusually large crowds.
+     * Includes normalized center-proximity rescue so fast-moving targets don't lose IDs.
      */
     private fun matchLinear(
         trackIndices: List<Int>,
@@ -241,13 +256,33 @@ class ByteTracker(
         val n = trackIndices.size
         val m = detections.size
         val iouMatrix = Array(n) { r ->
-            val predBox = tracks[trackIndices[r]].toNormBox()
+            val tr = tracks[trackIndices[r]]
+            val predBox = tr.toNormBox()
+            val predDiag = kotlin.math.sqrt(predBox.width * predBox.width + predBox.height * predBox.height)
+                .coerceAtLeast(0.06f)
             FloatArray(m) { c ->
                 val det = detections[c]
-                // Mild bonus for matching same category to reduce ID switches in crowded scenes
+                val sameCategory = tr.category == det.category
                 val baseIou = predBox.iou(det.box)
-                if (baseIou > 0f && tracks[trackIndices[r]].category == det.category) {
+                if (baseIou > 0f && sameCategory) {
                     (baseIou + 0.05f).coerceAtMost(1f)
+                } else if (baseIou < iouThreshold && sameCategory) {
+                    // Rescue fast-moving targets whose box jumped between frames
+                    val dcx = predBox.centerX - det.box.centerX
+                    val dcy = predBox.centerY - det.box.centerY
+                    val centerDist = kotlin.math.sqrt(dcx * dcx + dcy * dcy)
+                    val maxRadius = (predDiag * 1.15f).coerceIn(0.08f, 0.24f)
+                    if (centerDist <= maxRadius) {
+                        val sizeRatio = min(predBox.area, det.box.area) /
+                            max(predBox.area, det.box.area).coerceAtLeast(1e-5f)
+                        if (sizeRatio >= 0.35f) {
+                            (1f - centerDist / maxRadius) * 0.42f
+                        } else {
+                            baseIou
+                        }
+                    } else {
+                        baseIou
+                    }
                 } else {
                     baseIou
                 }

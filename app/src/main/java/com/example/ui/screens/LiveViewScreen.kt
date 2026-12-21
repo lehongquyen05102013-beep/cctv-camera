@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -696,7 +697,8 @@ private fun LiveCameraTile(
         controller.startStream(authUrl)
     }
 
-    LaunchedEffect(controller, camera.id, aiConfig) {
+    val latestAiConfig by rememberUpdatedState(aiConfig)
+    LaunchedEffect(controller, camera.id, aiConfig.enabled) {
         val camSupportsPtz = camera.supportsPtz || camera.ptzServiceUrl.isNotBlank() || camera.vapixBaseUrl.isNotBlank()
         if (!aiConfig.enabled) {
             aiController.resetTracking()
@@ -704,20 +706,29 @@ private fun LiveCameraTile(
             return@LaunchedEffect
         }
         while (true) {
+            val iterStart = android.os.SystemClock.elapsedRealtime()
+            val cfg = latestAiConfig
+            val targetIntervalMs = (1000L / cfg.analysisFps.coerceIn(1, 15)).coerceAtLeast(65L)
             val t = controller.telemetry.value
-            if (t.isPlaying) {
-                val sampleW = if (aiConfig.activeModelPath.isNotBlank()) aiConfig.inputSize.coerceIn(256, 480) else 160
-                val sampleH = if (aiConfig.activeModelPath.isNotBlank()) (sampleW * 9) / 16 else 90
-                val bmp = textureViewRef?.takeIf { it.isAvailable }?.getBitmap(sampleW, sampleH)
+            val tv = textureViewRef?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 }
+            if (t.isPlaying && tv != null) {
+                // Preserve real view aspect ratio & allow full 640px edge for distant targets
+                val maxEdge = if (cfg.activeModelPath.isNotBlank()) cfg.inputSize.coerceIn(320, 640) else 224
+                val vw = tv.width.toFloat()
+                val vh = tv.height.toFloat()
+                val scale = maxEdge / maxOf(vw, vh)
+                val sampleW = (vw * scale).toInt().coerceIn(64, maxEdge)
+                val sampleH = (vh * scale).toInt().coerceIn(64, maxEdge)
+                val bmp = tv.getBitmap(sampleW, sampleH)
                 if (bmp != null) {
-                    val out = aiController.processFrame(bmp, aiConfig, camSupportsPtz)
+                    val out = aiController.processFrame(bmp, cfg, camSupportsPtz)
                     bmp.recycle()
                     if (out != null) {
                         lastAiOutput = out
                         viewModel.reportAiStats(out.stats)
                         if (out.steering.shouldMove) {
                             viewModel.sendAutoTrackingPulse(camera.id, out.steering.pan, out.steering.tilt)
-                        } else if (out.steering.shouldReturnHome && camSupportsPtz && aiConfig.ptzPermissionGranted) {
+                        } else if (out.steering.shouldReturnHome && camSupportsPtz && cfg.ptzPermissionGranted) {
                             viewModel.ptzHome(saveAsHome = false, cameraId = camera.id)
                         }
                         if (out.newlyConfirmedTracks.isNotEmpty()) {
@@ -731,8 +742,8 @@ private fun LiveCameraTile(
                     }
                 }
             }
-            val delayMs = (1000L / aiConfig.analysisFps.coerceIn(1, 12)).coerceAtLeast(80L)
-            delay(delayMs)
+            val elapsed = android.os.SystemClock.elapsedRealtime() - iterStart
+            delay((targetIntervalMs - elapsed).coerceAtLeast(16L))
         }
     }
 

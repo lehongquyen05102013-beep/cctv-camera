@@ -50,7 +50,7 @@ class AiTrackingController(context: Context) : AutoCloseable {
         }
         val nowMs = SystemClock.elapsedRealtime()
         val thermal = thermalMonitor.sample()
-        val requestedIntervalMs = (1000L / config.analysisFps.coerceIn(1, 12)).coerceAtLeast(80L)
+        val requestedIntervalMs = (1000L / config.analysisFps.coerceIn(1, 15)).coerceAtLeast(65L)
         val (effectiveIntervalMs, effectiveInputSize) = thermalMonitor.adjustForThermal(
             requestedIntervalMs = requestedIntervalMs,
             requestedInputSize = config.inputSize,
@@ -113,12 +113,13 @@ class AiTrackingController(context: Context) : AutoCloseable {
             detections = motionDetector.detect(bitmap, config.sensitivity)
         }
 
-        // Update ByteTrack multi-object tracker
+        // Update ByteTrack multi-object tracker with instant snap-on at high sensitivity
         val (tracks, newlyConfirmed) = byteTracker.update(
             detections = detections,
             dynamicHighThreshold = if (yoloReady) config.confidenceThreshold else 0.25f,
             multiObject = config.multiObjectTracking,
-            preferredPrimaryId = stickyTargetId
+            preferredPrimaryId = stickyTargetId,
+            instantConfirm = config.sensitivity >= 8
         )
 
         val primary = tracks.firstOrNull { it.isPrimaryTarget } ?: tracks.firstOrNull()
@@ -140,8 +141,6 @@ class AiTrackingController(context: Context) : AutoCloseable {
             engineMode = engineMode,
             modelLoaded = yoloReady,
             modelName = if (yoloReady) yoloDetector.activeModelName else "",
-            modelFormatLabel = if (yoloReady) yoloDetector.activeFormatLabel else "",
-            modelDetailLabel = if (yoloReady) yoloDetector.activeModelDetail else "",
             inferenceMs = lastInferenceMs,
             aiFps = smoothedAiFps,
             activeTracks = tracks.count { it.state == TrackState.TRACKED },
@@ -206,10 +205,13 @@ class AiTrackingController(context: Context) : AutoCloseable {
             )
         }
 
-        // Convert box center [0..1] to normalized [-1..+1], +Y = UP (PTZ tilt convention)
-        val cx = (primary.box.centerX * 2f - 1f).coerceIn(-1f, 1f)
-        val cy = (1f - primary.box.centerY * 2f).coerceIn(-1f, 1f)
-        val dz = config.deadzone.coerceIn(0.06f, 0.45f)
+        // Predictive lead slightly ahead of target velocity like a smart speed dome
+        val leadCx = (primary.box.centerX + primary.vx * 1.4f).coerceIn(0f, 1f)
+        val leadCy = (primary.box.centerY + primary.vy * 1.4f).coerceIn(0f, 1f)
+        // Convert predicted center [0..1] to normalized [-1..+1], +Y = UP (PTZ tilt convention)
+        val cx = (leadCx * 2f - 1f).coerceIn(-1f, 1f)
+        val cy = (1f - leadCy * 2f).coerceIn(-1f, 1f)
+        val dz = config.deadzone.coerceIn(0.05f, 0.45f)
 
         val rawPan = if (abs(cx) > dz) cx else 0f
         val rawTilt = if (abs(cy) > dz) cy else 0f
@@ -227,7 +229,7 @@ class AiTrackingController(context: Context) : AutoCloseable {
         if (config.invertPan) panCmd = -panCmd
         if (config.invertTilt) tiltCmd = -tiltCmd
 
-        val cooldown = config.cooldownMs.coerceIn(400L, 4_000L)
+        val cooldown = config.cooldownMs.coerceIn(250L, 4_000L)
         if (nowMs - lastMoveCommandAtMs < cooldown) {
             return AiSteeringCommand(
                 targetTrackId = primary.trackId,

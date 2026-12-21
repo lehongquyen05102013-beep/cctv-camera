@@ -224,8 +224,6 @@ data class AiRuntimeStats(
     val engineMode: DetectionSource = DetectionSource.MOTION_BLOB,
     val modelLoaded: Boolean = false,
     val modelName: String = "",
-    val modelFormatLabel: String = "",
-    val modelDetailLabel: String = "",
     val inferenceMs: Long = 0L,
     val aiFps: Float = 0f,
     val activeTracks: Int = 0,
