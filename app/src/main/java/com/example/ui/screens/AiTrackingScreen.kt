@@ -194,6 +194,18 @@ fun AiTrackingScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (liveStats.thermalThrottled) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (liveStats.modelLoaded && liveStats.modelDetailLabel.isNotBlank()) {
+                        Text(
+                            text = buildString {
+                                append(liveStats.modelDetailLabel)
+                                if (liveStats.modelFormatLabel.isNotBlank() && liveStats.modelFormatLabel != "Chưa rõ") {
+                                    append(" • ${liveStats.modelFormatLabel}")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan
+                        )
+                    }
                     if (liveStats.lastError.isNotBlank()) {
                         Text(
                             text = liveStats.lastError,
@@ -354,7 +366,7 @@ fun AiTrackingScreen(
         item {
             AiSectionCard(title = "Mô hình YOLO ONNX (On-Device)", icon = Icons.Default.Memory) {
                 Text(
-                    text = "Hỗ trợ tệp YOLOv5/v8/v11 .onnx (COCO 80 lớp). Nếu chưa nạp tệp .onnx, ứng dụng dùng phát hiện vùng chuyển động thật kết hợp ByteTrack (không giả lập nhãn Người/Xe).",
+                    text = "Hỗ trợ đa dạng tệp .onnx (tối đa 350 MB): YOLOv3/v4/v5/v6/v7/v8/v9/v10/v11/v12/v26 (mọi cỡ n/s/m/l/x/c/e), YOLOX, YOLO-NAS, RT-DETR/DETR, YOLO-Seg (hộp), YOLO-Pose (người), bản NMS-free 6/7 cột và Split/EfficientNMS (2/3/4 đầu ra). Nhận cả FP32, FP16, UINT8, NCHW/NHWC, ảnh chữ nhật và tự đọc tên lớp trong metadata (bật 'Khác' nếu dùng model tùy chỉnh). Nếu chưa nạp .onnx, app dùng phát hiện chuyển động thật.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

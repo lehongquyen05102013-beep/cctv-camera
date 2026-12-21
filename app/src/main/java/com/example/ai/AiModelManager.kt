@@ -22,7 +22,8 @@ data class LocalAiModel(
  */
 object AiModelManager {
     private const val MODEL_DIR = "ai_models"
-    private const val MAX_MODEL_BYTES = 180L * 1024L * 1024L
+    private const val MAX_MODEL_BYTES = 350L * 1024L * 1024L
+    private val UNSUPPORTED_EXTENSIONS = setOf("pt", "pth", "tflite", "engine", "trt", "xml", "bin", "safetensors", "zip", "rar")
 
     fun getModelsDir(context: Context): File {
         return File(context.applicationContext.filesDir, MODEL_DIR).apply { mkdirs() }
@@ -40,6 +41,10 @@ object AiModelManager {
         runCatching {
             val resolver = context.applicationContext.contentResolver
             val rawName = resolveDisplayName(context, uri) ?: "yolo_model_${System.currentTimeMillis()}.onnx"
+            val ext = rawName.substringAfterLast('.', "").lowercase()
+            if (ext in UNSUPPORTED_EXTENSIONS) {
+                throw IllegalStateException("Định dạng .$ext chưa chạy trực tiếp. Hãy xuất model sang .onnx (FP32/FP16/UINT8) rồi nhập lại.")
+            }
             val sanitized = rawName
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .let { if (it.endsWith(".onnx", ignoreCase = true)) it else "$it.onnx" }
@@ -56,7 +61,7 @@ object AiModelManager {
                         if (n <= 0) break
                         totalRead += n
                         if (totalRead > MAX_MODEL_BYTES) {
-                            throw IllegalStateException("Tệp model vượt quá giới hạn 180 MB.")
+                            throw IllegalStateException("Tệp model vượt quá giới hạn 350 MB.")
                         }
                         output.write(buf, 0, n)
                     }

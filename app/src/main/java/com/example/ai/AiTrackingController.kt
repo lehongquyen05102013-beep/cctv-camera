@@ -140,6 +140,8 @@ class AiTrackingController(context: Context) : AutoCloseable {
             engineMode = engineMode,
             modelLoaded = yoloReady,
             modelName = if (yoloReady) yoloDetector.activeModelName else "",
+            modelFormatLabel = if (yoloReady) yoloDetector.activeFormatLabel else "",
+            modelDetailLabel = if (yoloReady) yoloDetector.activeModelDetail else "",
             inferenceMs = lastInferenceMs,
             aiFps = smoothedAiFps,
             activeTracks = tracks.count { it.state == TrackState.TRACKED },
