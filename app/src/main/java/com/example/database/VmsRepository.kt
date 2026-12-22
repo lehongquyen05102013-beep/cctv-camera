@@ -202,6 +202,22 @@ class VmsRepository(private val db: VmsDatabase) {
         )
     }
 
+    suspend fun updateDeviceProfileMetadata(
+        id: Long,
+        brandId: String,
+        modelProfileId: String,
+        detectedProtocol: String,
+        capabilitiesJson: String
+    ) = withContext(Dispatchers.IO) {
+        db.cameraDao().updateDeviceProfileMetadata(
+            id = id,
+            brandId = brandId.trim().lowercase(),
+            modelProfileId = modelProfileId.trim(),
+            detectedProtocol = detectedProtocol.trim(),
+            capabilitiesJson = capabilitiesJson
+        )
+    }
+
     suspend fun saveLayout(name: String, gridSlots: Int, cameraIds: List<Long>, rotationSeconds: Int) =
         withContext(Dispatchers.IO) {
             db.layoutDao().insert(
@@ -332,6 +348,10 @@ class VmsRepository(private val db: VmsDatabase) {
                     put("manufacturer", cam.manufacturer)
                     put("model", cam.model)
                     put("firmware", cam.firmware)
+                    put("brandId", cam.brandId)
+                    put("modelProfileId", cam.modelProfileId)
+                    put("detectedProtocol", cam.detectedProtocol)
+                    put("capabilitiesJson", cam.capabilitiesJson)
                     put("autoReconnect", cam.autoReconnect)
                     put("username", cam.username)
                 }
@@ -383,6 +403,10 @@ class VmsRepository(private val db: VmsDatabase) {
                     manufacturer = obj.optString("manufacturer"),
                     model = obj.optString("model"),
                     firmware = obj.optString("firmware"),
+                    brandId = obj.optString("brandId"),
+                    modelProfileId = obj.optString("modelProfileId"),
+                    detectedProtocol = obj.optString("detectedProtocol"),
+                    capabilitiesJson = obj.optString("capabilitiesJson"),
                     autoReconnect = obj.optBoolean("autoReconnect", true),
                     username = obj.optString("username"),
                     encryptedPassword = ""
@@ -439,6 +463,10 @@ class VmsRepository(private val db: VmsDatabase) {
         serialNumber = serialNumber,
         hardwareId = hardwareId,
         serverBanner = serverBanner,
+        brandId = brandId,
+        modelProfileId = modelProfileId,
+        detectedProtocol = detectedProtocol,
+        capabilitiesJson = capabilitiesJson,
         status = runCatching { CameraStatus.valueOf(status) }.getOrDefault(CameraStatus.UNKNOWN),
         lastLatencyMs = lastLatencyMs,
         packetLossPct = packetLossPct,
@@ -487,6 +515,10 @@ class VmsRepository(private val db: VmsDatabase) {
         serialNumber = serialNumber,
         hardwareId = hardwareId,
         serverBanner = serverBanner,
+        brandId = brandId,
+        modelProfileId = modelProfileId,
+        detectedProtocol = detectedProtocol,
+        capabilitiesJson = capabilitiesJson,
         status = status.name,
         lastLatencyMs = lastLatencyMs,
         packetLossPct = packetLossPct,

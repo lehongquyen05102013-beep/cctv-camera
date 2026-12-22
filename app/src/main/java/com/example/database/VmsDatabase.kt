@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecordingEntity::class,
         AiDetectionHistoryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class VmsDatabase : RoomDatabase() {
@@ -72,13 +72,22 @@ abstract class VmsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cameras ADD COLUMN brandId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cameras ADD COLUMN modelProfileId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cameras ADD COLUMN detectedProtocol TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cameras ADD COLUMN capabilitiesJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): VmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     VmsDatabase::class.java,
                     "cctv_vms_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
             }
         }
     }

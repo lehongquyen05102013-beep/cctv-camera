@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ControlCamera
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
@@ -45,6 +46,7 @@ private data class ModuleItem(
 fun MoreHubScreen(onNavigate: (VmsRoute) -> Unit) {
     val modules = listOf(
         ModuleItem(VmsRoute.AI_TRACKING, "AI Tracking", "YOLO ONNX, ByteTrack, PTZ & lịch sử AI", Icons.Default.TrackChanges),
+        ModuleItem(VmsRoute.MODEL_PROFILES, "Model Engine V4", "Đa hãng, đa model, adapter & JSON profile", Icons.Default.Memory),
         ModuleItem(VmsRoute.PTZ, "PTZ Control", "Xoay, zoom, lấy nét, Preset & Patrol", Icons.Default.ControlCamera),
         ModuleItem(VmsRoute.PLAYBACK, "Playback", "Phát lại video MP4, ảnh chụp & xuất tệp", Icons.Default.History),
         ModuleItem(VmsRoute.NETWORK, "Network", "WS-Discovery, quét LAN, RTT & Topology", Icons.Default.Router),

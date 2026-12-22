@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
@@ -65,6 +66,18 @@ import com.example.camera.CameraStatus
 import com.example.camera.ConnectionType
 import com.example.camera.PtzProtocol
 import com.example.database.VmsRepository
+import com.example.device.AudioCapabilitySpec
+import com.example.device.BrandId
+import com.example.device.CapabilityReportCodec
+import com.example.device.CapabilityStatus
+import com.example.device.DeviceCapabilityReport
+import com.example.device.DeviceProtocol
+import com.example.device.EventCapabilitySpec
+import com.example.device.ModelCapabilityProfile
+import com.example.device.PtzCapabilitySpec
+import com.example.device.RecordingCapabilitySpec
+import com.example.device.StreamProfileSpec
+import com.example.device.ZoomCapabilitySpec
 import com.example.security.UrlValidator
 import com.example.ui.VmsViewModel
 import com.example.ui.components.EmptyCamerasHero
@@ -275,6 +288,7 @@ fun DevicesScreen(
                     DeviceCard(
                         camera = cam,
                         onTest = { viewModel.checkCameraNow(cam.id) },
+                        onDetect = { viewModel.redetectSavedCamera(cam.id) },
                         onEdit = {
                             scope.launch {
                                 editingCamera = viewModel.getDecryptedCamera(cam.id) ?: cam
@@ -326,6 +340,7 @@ fun DevicesScreen(
 private fun DeviceCard(
     camera: CameraDevice,
     onTest: () -> Unit,
+    onDetect: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -408,6 +423,39 @@ private fun DeviceCard(
                     )
                 }
             }
+            if (camera.brandId.isNotBlank() || camera.modelProfileId.isNotBlank() || camera.detectedProtocol.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                val capMap = remember(camera.capabilitiesJson) { CapabilityReportCodec.decodeSummary(camera.capabilitiesJson) }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (camera.brandId.isNotBlank()) {
+                        Text(
+                            text = BrandId.fromId(camera.brandId).displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan
+                        )
+                    }
+                    if (camera.detectedProtocol.isNotBlank()) {
+                        Text(
+                            text = DeviceProtocol.fromCode(camera.detectedProtocol).labelVi,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalEmerald
+                        )
+                    }
+                    if (camera.modelProfileId.isNotBlank()) {
+                        Text(
+                            text = camera.modelProfileId,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    capMap["opticalZoom"]?.takeIf { it.status.isAvailable && it.detail.isNotBlank() }?.let {
+                        Text(it.detail, style = MaterialTheme.typography.labelSmall, color = SignalEmerald)
+                    }
+                }
+            }
             if (camera.lastError.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -422,6 +470,9 @@ private fun DeviceCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
+                IconButton(onClick = onDetect) {
+                    Icon(Icons.Default.AutoFixHigh, "Tự nhận diện V4", tint = TelemetryCyan)
+                }
                 IconButton(onClick = onTest) {
                     Icon(Icons.Default.NetworkCheck, "Kiểm tra kết nối", tint = SignalEmerald)
                 }
@@ -474,6 +525,11 @@ fun CameraEditorSheet(
     var model by remember { mutableStateOf(initial?.model.orEmpty()) }
     var firmware by remember { mutableStateOf(initial?.firmware.orEmpty()) }
     var serial by remember { mutableStateOf(initial?.serialNumber.orEmpty()) }
+    var brandId by remember { mutableStateOf(initial?.brandId.orEmpty()) }
+    var modelProfileId by remember { mutableStateOf(initial?.modelProfileId.orEmpty()) }
+    var detectedProtocol by remember { mutableStateOf(initial?.detectedProtocol.orEmpty()) }
+    var capabilitiesJson by remember { mutableStateOf(initial?.capabilitiesJson.orEmpty()) }
+    var detectionReport by remember { mutableStateOf<DeviceCapabilityReport?>(null) }
 
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
@@ -754,6 +810,127 @@ fun CameraEditorSheet(
                 Text("Kiểm tra & kích hoạt Axis VAPIX PTZ")
             }
 
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        val report = viewModel.autoDetectCameraDraft(
+                            host = host.trim(),
+                            rtspPort = rtspPort.toIntOrNull() ?: 554,
+                            onvifPort = onvifPort.toIntOrNull() ?: 80,
+                            useTls = useTls,
+                            username = username,
+                            password = password,
+                            existingOnvifUrl = onvifUrl,
+                            existingMainRtspUrl = mainUrl,
+                            existingVapixBaseUrl = vapixUrl,
+                            certPin = certPin
+                        )
+                        busy = false
+                        detectionReport = report
+                        brandId = report.detectedBrand.id
+                        modelProfileId = report.matchedProfile?.modelId.orEmpty()
+                        detectedProtocol = report.primaryProtocol.code
+                        capabilitiesJson = CapabilityReportCodec.encode(report)
+                        if (report.detectedBrandRaw.isNotBlank()) manufacturer = report.detectedBrandRaw
+                        if (report.detectedModel.isNotBlank()) model = report.detectedModel
+                        if (report.detectedFirmware.isNotBlank()) firmware = report.detectedFirmware
+                        if (report.serialNumber.isNotBlank()) serial = report.serialNumber
+                        if (name.isBlank() && (report.detectedBrand != BrandId.GENERIC || report.detectedModel.isNotBlank())) {
+                            name = "${report.detectedBrand.displayName} ${report.detectedModel}".trim()
+                        }
+                        if (report.resolvedOnvifUrl.isNotBlank()) onvifUrl = report.resolvedOnvifUrl
+                        if (report.resolvedMainRtspUrl.isNotBlank()) mainUrl = report.resolvedMainRtspUrl
+                        if (report.resolvedSubRtspUrl.isNotBlank() && subUrl.isBlank()) subUrl = report.resolvedSubRtspUrl
+                        if (report.resolvedPtzUrl.isNotBlank()) ptzUrl = report.resolvedPtzUrl
+                        if (report.resolvedImagingUrl.isNotBlank()) imagingUrl = report.resolvedImagingUrl
+                        if (report.resolvedVapixBaseUrl.isNotBlank()) {
+                            vapixUrl = report.resolvedVapixBaseUrl
+                            ptzProtocol = PtzProtocol.VAPIX
+                        }
+                        if (report.resolvedMainProfileToken.isNotBlank()) mainToken = report.resolvedMainProfileToken
+                        if (report.resolvedSubProfileToken.isNotBlank()) subToken = report.resolvedSubProfileToken
+                        if (report.resolvedVideoSourceToken.isNotBlank()) videoSourceToken = report.resolvedVideoSourceToken
+                        supportsPtz = report.ptzCapability.status.isAvailable
+                        if (report.privacyMaskCapability.status.isAvailable) supportsPrivacyMask = true
+                        feedback = "V4: ${report.detectedBrand.displayName} • ${report.detectedModel.ifBlank { "Chưa rõ model" }} • ${report.matchConfidence}"
+                    }
+                },
+                enabled = !busy && host.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("auto_detect_v4_button")
+            ) {
+                Icon(Icons.Default.AutoFixHigh, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Tự nhận diện đa hãng V4 (10 bước)")
+            }
+
+            detectionReport?.let { rep ->
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${rep.detectedBrand.displayName} • ${rep.adapterName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TelemetryCyan
+                        )
+                        Text(
+                            text = "Model: ${rep.detectedModel.ifBlank { "Chưa rõ" }} | FW: ${rep.detectedFirmware.ifBlank { "—" }} | Giao thức: ${rep.primaryProtocol.labelVi}",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Text(
+                            text = "Stream: ${rep.streamCapability.status.labelVi} • PTZ: ${rep.ptzCapability.status.labelVi} • Zoom quang: ${rep.opticalZoomCapability.status.labelVi}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Audio: ${rep.audioCapability.status.labelVi} • Sự kiện: ${rep.eventCapability.status.labelVi} • Ghi hình: ${rep.recordingCapability.status.labelVi}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (rep.isUnknownModel && model.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    val customProf = ModelCapabilityProfile(
+                                        brandId = rep.detectedBrand.id,
+                                        modelId = model.trim().replace(Regex("[^a-zA-Z0-9._\\-]"), "-"),
+                                        modelName = "${rep.detectedBrand.displayName} ${model.trim()}",
+                                        series = "Custom Detected",
+                                        firmwareCompatibility = listOf(firmware.ifBlank { "*" }),
+                                        supportedProtocols = rep.detectedProtocols.ifEmpty { listOf(DeviceProtocol.RTSP) },
+                                        streamProfiles = listOfNotNull(
+                                            mainUrl.takeIf { it.isNotBlank() }?.let {
+                                                val pathOnly = runCatching { java.net.URI(it).rawPath.orEmpty() }.getOrDefault("/stream1")
+                                                StreamProfileSpec("Main", pathOnly.ifBlank { "/stream1" }, "H.264", "", 25, 2048, true)
+                                            }
+                                        ),
+                                        ptzCapability = PtzCapabilitySpec(rep.ptzCapability.status, rep.ptzCapability.status.isAvailable),
+                                        zoomCapability = ZoomCapabilitySpec(rep.opticalZoomCapability.status, 0, rep.digitalZoomCapability.status, 0),
+                                        audioCapability = AudioCapabilitySpec(rep.audioCapability.status),
+                                        eventCapability = EventCapabilitySpec(rep.eventCapability.status),
+                                        recordingCapability = RecordingCapabilitySpec(rtspClientRecording = rep.recordingCapability.status),
+                                        defaultRtspPort = rtspPort.toIntOrNull() ?: 554,
+                                        defaultOnvifPort = onvifPort.toIntOrNull() ?: 80,
+                                        isUserDefined = true
+                                    )
+                                    viewModel.saveUserModelProfile(customProf) { saved ->
+                                        saved.onSuccess { modelProfileId = it.modelId }
+                                    }
+                                }
+                            ) {
+                                Text("Lưu model '${model}' thành Profile cục bộ")
+                            }
+                        }
+                    }
+                }
+            }
+
             if (busy) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
             }
@@ -761,7 +938,7 @@ fun CameraEditorSheet(
                 Text(
                     text = feedback!!,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (feedback!!.contains("OK") || feedback!!.contains("thành công")) SignalEmerald else TelemetryCyan
+                    color = if (feedback!!.contains("OK") || feedback!!.contains("thành công") || feedback!!.startsWith("V4:")) SignalEmerald else TelemetryCyan
                 )
             }
 
@@ -805,6 +982,10 @@ fun CameraEditorSheet(
                             model = model,
                             firmware = firmware,
                             serialNumber = serial,
+                            brandId = brandId,
+                            modelProfileId = modelProfileId,
+                            detectedProtocol = detectedProtocol,
+                            capabilitiesJson = capabilitiesJson,
                             autoReconnect = autoReconnect
                         )
                         viewModel.saveCamera(device) { res ->

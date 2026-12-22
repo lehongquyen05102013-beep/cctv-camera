@@ -116,6 +116,24 @@ interface CameraDao {
         vapixChannel: Int,
         supportsPtz: Boolean
     )
+
+    @Query(
+        """
+        UPDATE cameras
+        SET brandId = :brandId,
+            modelProfileId = :modelProfileId,
+            detectedProtocol = :detectedProtocol,
+            capabilitiesJson = :capabilitiesJson
+        WHERE id = :id
+        """
+    )
+    suspend fun updateDeviceProfileMetadata(
+        id: Long,
+        brandId: String,
+        modelProfileId: String,
+        detectedProtocol: String,
+        capabilitiesJson: String
+    )
 }
 
 @Dao

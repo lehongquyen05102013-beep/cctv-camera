@@ -56,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.camera.CameraDevice
+import com.example.device.CapabilityReportCodec
+import com.example.device.CapabilityStatus
 import com.example.ptz.PtzStatusReport
 import com.example.ui.VmsViewModel
 import com.example.ui.components.PtzHoldSurface
@@ -85,6 +87,13 @@ fun PtzControlScreen(
     val minPulseMs = settingsState.ptzPulseMs.toLong()
     var showAddPreset by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
+    val ptzCapabilityStatus = remember(selected?.capabilitiesJson, selected?.modelProfileId) {
+        selected?.capabilitiesJson
+            ?.let { CapabilityReportCodec.decodeSummary(it)["ptz"]?.status }
+            ?: CapabilityStatus.UNKNOWN
+    }
+    val ptzExplicitlyBlocked = ptzCapabilityStatus == CapabilityStatus.UNSUPPORTED ||
+        ptzCapabilityStatus == CapabilityStatus.REQUIRES_OFFICIAL_SDK
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -162,6 +171,29 @@ fun PtzControlScreen(
                     }
                 }
             }
+        }
+
+        if (selected != null && ptzExplicitlyBlocked) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (ptzCapabilityStatus == CapabilityStatus.REQUIRES_OFFICIAL_SDK) {
+                            "Thiết bị \"${selected.name}\" yêu cầu SDK chính hãng để điều khiển PTZ. Ứng dụng không hiển thị nút điều khiển không khả dụng."
+                        } else {
+                            "Model \"${selected.model.ifBlank { selected.name }}\" là camera cố định (PTZ: UNSUPPORTED). Hãy chọn camera có hỗ trợ PTZ hoặc chạy lại tự nhận diện V4."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CautionAmber,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+            return@LazyColumn
         }
 
         if (selected != null && selected.ptzServiceUrl.isBlank() && selected.vapixBaseUrl.isBlank()) {
