@@ -1,6 +1,6 @@
 {
   "name": "CCTV Camera",
-  "description": "Professional Video Management System (VMS) for IP, RTSP, and ONVIF camera monitoring, PTZ control, analytics, and local recording.",
+  "description": "Nền tảng VMS local-first đa hãng hỗ trợ ONVIF, RTSP/RTSPS, PTZ thế hệ mới, phân tích hình ảnh trực tiếp trên thiết bị, sức khỏe camera dự báo, tìm kiếm pháp y, Digital Twin và bảo mật Keystore AES-256-GCM.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

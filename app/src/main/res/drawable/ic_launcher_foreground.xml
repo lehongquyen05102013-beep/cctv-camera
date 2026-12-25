@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_cctv_icon_clean"
+        android:drawable="@drawable/cctv_app_icon_1797692247932"
         android:gravity="center" />
 </layer-list>

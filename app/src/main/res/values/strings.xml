@@ -1,22 +1,87 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CCTV Camera</string>
-    <string name="file_provider_authority" translatable="false">${applicationId}.fileprovider</string>
-    <string name="notif_channel_alerts">Cảnh báo camera</string>
-    <string name="notif_channel_alerts_desc">Thông báo mất kết nối, mất luồng hình, mạng yếu và dung lượng thấp</string>
-    <string name="nav_dashboard">Tổng quan</string>
-    <string name="nav_live">Trực tiếp</string>
-    <string name="nav_devices">Thiết bị</string>
-    <string name="nav_events">Sự kiện</string>
-    <string name="nav_more">Mô-đun</string>
-    <string name="nav_ptz">PTZ</string>
-    <string name="nav_playback">Phát lại</string>
-    <string name="nav_network">Mạng</string>
-    <string name="nav_analytics">Phân tích</string>
-    <string name="nav_storage">Lưu trữ</string>
-    <string name="nav_settings">Cài đặt</string>
-    <string name="empty_no_camera_title">Chưa có camera nào được kết nối</string>
-    <string name="empty_no_camera_desc">Thêm camera bằng IP, RTSP, ONVIF hoặc tên miền DDNS. Ứng dụng không sử dụng dữ liệu giả lập.</string>
-    <string name="action_add_camera">Thêm camera</string>
-    <string name="action_scan_lan">Dò mạng LAN / ONVIF</string>
+
+    <!-- Common -->
+    <string name="cancel">Hủy</string>
+    <string name="save">Lưu</string>
+    <string name="add">Thêm</string>
+    <string name="edit">Sửa</string>
+    <string name="delete">Xóa</string>
+    <string name="close">Đóng</string>
+    <string name="back">Quay lại</string>
+    <string name="retry">Thử lại</string>
+    <string name="search_hint">Tìm theo tên, IP, nhóm hoặc hãng...</string>
+
+    <!-- Wall / Home -->
+    <string name="wall_subtitle">Next-Gen VMS · ONVIF · RTSP · Edge AI</string>
+    <string name="action_auto_scan">Quét tự động</string>
+    <string name="action_manual_add">Thêm thủ công</string>
+    <string name="view_grid_1">1 ô</string>
+    <string name="view_grid_2">2×2</string>
+    <string name="view_list">Danh sách</string>
+    <string name="empty_title">Chưa có camera nào</string>
+    <string name="empty_body">Quét tự động mạng Wi-Fi/LAN hoặc thêm thủ công qua IP/DDNS Internet cho Axis, Hikvision, Dahua, Reolink, Tapo, Imou, Ezviz, Yoosee, XMeye...</string>
+    <string name="brand_filter_all">Tất cả</string>
+    <string name="camera_count">%1$d camera</string>
+
+    <!-- Auto Scan -->
+    <string name="scan_title">Quét camera trên mạng LAN</string>
+    <string name="scan_subtitle">WS-Discovery (ONVIF) + Quét cổng RTSP/ONVIF (80, 554, 5000, 8000, 8899...)</string>
+    <string name="scan_start">Bắt đầu quét</string>
+    <string name="scan_stop">Dừng quét</string>
+    <string name="scan_running">Đang quét %1$s (%2$d/%3$d)...</string>
+    <string name="scan_done">Quét xong · Tìm thấy %1$d thiết bị</string>
+    <string name="scan_no_wifi">Chưa kết nối Wi-Fi/LAN — bạn vẫn có thể thêm thủ công camera qua Internet/DDNS.</string>
+    <string name="scan_empty">Không tìm thấy camera phản hồi trên mạng LAN. Hãy kiểm tra Wi-Fi cùng lớp mạng với camera hoặc chọn Thêm thủ công.</string>
+    <string name="scan_add_this">Thêm camera này</string>
+
+    <!-- Manual Add / Edit -->
+    <string name="add_dialog_title">Thêm camera mới</string>
+    <string name="edit_dialog_title">Chỉnh sửa camera</string>
+    <string name="label_name">Tên camera</string>
+    <string name="label_brand">Hãng camera</string>
+    <string name="label_host">Địa chỉ IP hoặc tên miền (DDNS / Internet)</string>
+    <string name="label_onvif_port">Cổng ONVIF</string>
+    <string name="label_rtsp_port">Cổng RTSP</string>
+    <string name="label_username">Tài khoản</string>
+    <string name="label_password">Mật khẩu</string>
+    <string name="label_channel">Kênh / Channel</string>
+    <string name="label_ptz_protocol">Giao thức PTZ</string>
+    <string name="label_rtsp_main">URL luồng chính (RTSP / HLS)</string>
+    <string name="label_rtsp_sub">URL luồng phụ (nhẹ / mượt)</string>
+    <string name="label_transport_tcp">Dùng RTSP over TCP (ổn định qua Internet)</string>
+    <string name="btn_autofill_url">Tạo URL theo hãng</string>
+    <string name="btn_test_onvif">Dò ONVIF &amp; Lấy luồng</string>
+    <string name="hint_brand_note">Gợi ý hãng</string>
+    <string name="error_host_required">Vui lòng nhập địa chỉ IP hoặc tên miền camera.</string>
+    <string name="error_rtsp_invalid">URL luồng phải bắt đầu bằng rtsp://, rtsps://, http:// hoặc https://.</string>
+    <string name="onvif_probe_ok">Kết nối ONVIF OK: %1$s (%2$d profile)</string>
+
+    <!-- Live View & PTZ -->
+    <string name="stream_main">Chính (HD)</string>
+    <string name="stream_sub">Phụ (SD)</string>
+    <string name="stream_connecting">Đang kết nối luồng...</string>
+    <string name="stream_live">TRỰC TIẾP</string>
+    <string name="stream_error">Không mở được luồng</string>
+    <string name="ptz_title">Điều khiển PTZ</string>
+    <string name="ptz_speed">Tốc độ</string>
+    <string name="ptz_home">Về gốc</string>
+    <string name="ptz_zoom_in">Phóng to</string>
+    <string name="ptz_zoom_out">Thu nhỏ</string>
+    <string name="ptz_presets">Điểm lưu (Preset)</string>
+    <string name="ptz_save_preset">Lưu vị trí</string>
+    <string name="ptz_no_presets">Chưa tải preset — bấm làm mới hoặc lưu vị trí hiện tại.</string>
+    <string name="ptz_disabled_note">Camera này đang đặt chế độ chỉ xem (RTSP). Hãy chọn ONVIF / VAPIX / ISAPI / CGI trong mục Sửa để bật PTZ.</string>
+    <string name="snapshot_saved">Đã lưu ảnh chụp vào Thư viện (CCTVApp)</string>
+    <string name="snapshot_error">Không thể chụp ảnh màn hình lúc này.</string>
+    <string name="fullscreen_toggle">Toàn màn hình</string>
+    <string name="audio_toggle">Âm thanh</string>
+    <string name="transport_toggle">Đổi TCP/UDP</string>
+    <string name="snapshot_action">Chụp ảnh</string>
+    <string name="refresh_presets">Tải preset</string>
+    <string name="confirm_delete_title">Xóa camera?</string>
+    <string name="confirm_delete_body">Bạn có chắc muốn xóa "%1$s" khỏi danh sách không?</string>
+    <string name="no_internet_banner">Không có kết nối mạng — kiểm tra Wi-Fi hoặc 4G/5G.</string>
+    <string name="save_preset_title">Lưu điểm PTZ hiện tại</string>
+    <string name="label_preset_name">Tên preset</string>
 </resources>

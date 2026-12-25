@@ -7,55 +7,44 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val VmsDarkColorScheme = darkColorScheme(
-    primary = TelemetryCyan,
-    onPrimary = OnCyan,
-    primaryContainer = CyanContainer,
-    onPrimaryContainer = TelemetryCyan,
-    secondary = SignalEmerald,
-    onSecondary = OnEmerald,
-    secondaryContainer = EmeraldContainer,
-    onSecondaryContainer = SignalEmerald,
-    tertiary = CautionAmber,
-    onTertiary = OnAmber,
-    tertiaryContainer = AmberContainer,
-    onTertiaryContainer = CautionAmber,
-    error = AlertCrimson,
-    onError = OnCrimson,
-    errorContainer = CrimsonContainer,
-    onErrorContainer = AlertCrimson,
-    background = ObsidianBg,
+private val CctvDarkColorScheme = darkColorScheme(
+    primary = TacticalCyan,
+    onPrimary = SlateBg,
+    primaryContainer = TacticalCyanDim,
+    onPrimaryContainer = TacticalCyan,
+    secondary = LiveEmerald,
+    onSecondary = SlateBg,
+    secondaryContainer = LiveEmeraldDim,
+    onSecondaryContainer = LiveEmerald,
+    tertiary = SignalAmber,
+    onTertiary = SlateBg,
+    error = RecCrimson,
+    onError = SlateBg,
+    background = SlateBg,
     onBackground = TextPrimary,
-    surface = SlateSurface,
+    surface = CarbonCard,
     onSurface = TextPrimary,
-    surfaceVariant = ElevatedPanel,
+    surfaceVariant = CarbonCardElevated,
     onSurfaceVariant = TextSecondary,
-    surfaceContainerLowest = ObsidianBg,
-    surfaceContainerLow = SlateSurface,
-    surfaceContainer = ElevatedPanel,
-    surfaceContainerHigh = ControlWell,
-    surfaceContainerHighest = ControlWell,
-    outline = BorderLine,
-    outlineVariant = BorderSubtle
+    outline = BorderSubtle,
+    outlineVariant = DividerHairline,
 )
 
-val VmsShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
+private val CctvShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 @Composable
-fun MyApplicationTheme(
-    content: @Composable () -> Unit
+fun CctvAppTheme(
+    content: @Composable () -> Unit,
 ) {
-    // Dedicated Dark-Mode VMS Console Theme
     MaterialTheme(
-        colorScheme = VmsDarkColorScheme,
-        typography = Typography,
-        shapes = VmsShapes,
-        content = content
+        colorScheme = CctvDarkColorScheme,
+        typography = CctvTypography,
+        shapes = CctvShapes,
+        content = content,
     )
 }

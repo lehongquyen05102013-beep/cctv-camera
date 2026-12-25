@@ -2,30 +2,26 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Command Center Obsidian VMS Palette
-val ObsidianBg = Color(0xFF0A0E14)
-val SlateSurface = Color(0xFF111722)
-val ElevatedPanel = Color(0xFF18202E)
-val ControlWell = Color(0xFF222C3D)
-val BorderLine = Color(0xFF293548)
-val BorderSubtle = Color(0xFF1C2533)
+// Deep Surveillance Slate Command Center Palette
+val SlateBg = Color(0xFF0A0D12)
+val CarbonCard = Color(0xFF121821)
+val CarbonCardElevated = Color(0xFF1A2230)
+val GlassOverlay = Color(0xCC0D1219)
+val BorderSubtle = Color(0x28DCE7F5)
+val BorderActive = Color(0x8038BDF8)
 
-val TelemetryCyan = Color(0xFF38BDF8)
-val OnCyan = Color(0xFF031826)
-val CyanContainer = Color(0xFF0C314A)
+// Signal Accents
+val TacticalCyan = Color(0xFF38BDF8)
+val TacticalCyanDim = Color(0x2E38BDF8)
+val LiveEmerald = Color(0xFF2CE5A7)
+val LiveEmeraldDim = Color(0x2B2CE5A7)
+val SignalAmber = Color(0xFFF59E0B)
+val SignalAmberDim = Color(0x2BF59E0B)
+val RecCrimson = Color(0xFFEF4444)
+val RecCrimsonDim = Color(0x2BEF4444)
 
-val SignalEmerald = Color(0xFF2DD4BF)
-val OnEmerald = Color(0xFF042622)
-val EmeraldContainer = Color(0xFF0B3530)
-
-val CautionAmber = Color(0xFFF59E0B)
-val OnAmber = Color(0xFF2A1800)
-val AmberContainer = Color(0xFF3B2606)
-
-val AlertCrimson = Color(0xFFF43F5E)
-val OnCrimson = Color(0xFF2E040C)
-val CrimsonContainer = Color(0xFF42121D)
-
-val TextPrimary = Color(0xFFE6EDF6)
+// Typography Neutrals
+val TextPrimary = Color(0xFFF1F5F9)
 val TextSecondary = Color(0xFF94A3B8)
 val TextMuted = Color(0xFF64748B)
+val DividerHairline = Color(0x1FFFFFFF)
