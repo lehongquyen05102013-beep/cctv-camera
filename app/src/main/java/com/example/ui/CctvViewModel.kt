@@ -28,6 +28,7 @@ import com.example.health.CameraHealthSnapshot
 import com.example.health.PredictiveHealthAnalyzer
 import com.example.network.DiscoveryUpdate
 import com.example.network.LatencyBenchmarkResult
+import com.example.network.LocalNetworkHelper
 import com.example.network.NetworkDiagnostics
 import com.example.network.NetworkTopologySnapshot
 import com.example.network.OnvifClient
@@ -73,6 +74,7 @@ data class CctvUiState(
     val isLoadingPresets: Boolean = false,
     val isPatrolRunning: Boolean = false,
     val hasNetwork: Boolean = true,
+    val hasLocalLan: Boolean = true,
     val snackbarMessage: String? = null,
     // Next-Gen VMS state
     val events: List<VmsEvent> = emptyList(),
@@ -110,10 +112,14 @@ class CctvViewModel(application: Application) : AndroidViewModel(application) {
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     private val _uiState = MutableStateFlow(
-        CctvUiState(
-            hasNetwork = checkHasNetwork(),
-            keystoreReady = SecureCredentialCipher.isHardwareBackedReady(),
-        ),
+        run {
+            val net = LocalNetworkHelper.inspect(appContext)
+            CctvUiState(
+                hasNetwork = net.hasInternet,
+                hasLocalLan = net.hasLocalLan,
+                keystoreReady = SecureCredentialCipher.isHardwareBackedReady(),
+            )
+        },
     )
     val uiState: StateFlow<CctvUiState> = _uiState.asStateFlow()
 
@@ -126,13 +132,15 @@ class CctvViewModel(application: Application) : AndroidViewModel(application) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _uiState.update { it.copy(hasNetwork = true) }
-            refreshTopology()
+            refreshNetworkStatus()
         }
 
         override fun onLost(network: Network) {
-            _uiState.update { it.copy(hasNetwork = checkHasNetwork()) }
-            refreshTopology()
+            refreshNetworkStatus()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            refreshNetworkStatus()
         }
     }
 
@@ -183,12 +191,14 @@ class CctvViewModel(application: Application) : AndroidViewModel(application) {
         }
         try {
             val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                 .build()
             connectivityManager.registerNetworkCallback(request, networkCallback)
         } catch (_: Exception) {
         }
-        refreshTopology()
+        refreshNetworkStatus()
     }
 
     override fun onCleared() {
@@ -889,13 +899,14 @@ class CctvViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
-    private fun checkHasNetwork(): Boolean {
-        return try {
-            val net = connectivityManager.activeNetwork ?: return false
-            val caps = connectivityManager.getNetworkCapabilities(net) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        } catch (_: Exception) {
-            true
+    private fun refreshNetworkStatus() {
+        val status = LocalNetworkHelper.inspect(appContext)
+        _uiState.update { state ->
+            state.copy(
+                hasNetwork = status.hasInternet,
+                hasLocalLan = status.hasLocalLan,
+                topology = NetworkDiagnostics.getLocalNetworkInfo(state.cameras.map { it.host }),
+            )
         }
     }
 }

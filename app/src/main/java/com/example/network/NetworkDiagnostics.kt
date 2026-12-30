@@ -2,10 +2,7 @@ package com.example.network
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.Inet4Address
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
-import java.net.Socket
 import kotlin.math.abs
 
 data class LatencyBenchmarkResult(
@@ -47,7 +44,7 @@ object NetworkDiagnostics {
         for (i in 0 until total) {
             val startNs = System.nanoTime()
             val ok = try {
-                Socket().use { socket ->
+                LocalNetworkHelper.createSocketForHost(host).use { socket ->
                     socket.connect(InetSocketAddress(host.trim(), port), timeoutMs)
                     true
                 }
@@ -97,27 +94,8 @@ object NetworkDiagnostics {
     }
 
     fun getLocalNetworkInfo(knownHosts: List<String> = emptyList()): NetworkTopologySnapshot {
-        var ip = ""
-        var intfName = "offline"
-        try {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
-            if (interfaces != null) {
-                for (intf in interfaces) {
-                    if (!intf.isUp || intf.isLoopback) continue
-                    val n = intf.name.lowercase()
-                    if (n.startsWith("tun") || n.startsWith("dummy")) continue
-                    for (addr in intf.inetAddresses) {
-                        if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                            ip = addr.hostAddress.orEmpty()
-                            intfName = intf.name
-                            break
-                        }
-                    }
-                    if (ip.isNotEmpty()) break
-                }
-            }
-        } catch (_: Exception) {
-        }
+        val (ip, foundName) = LocalNetworkHelper.findLocalLanIpv4()
+        val intfName = foundName.ifBlank { "offline" }
         val prefix = if (ip.contains(".")) ip.substringBeforeLast(".") else ""
         val gateway = if (prefix.isNotEmpty()) "$prefix.1" else ""
         // Detect duplicate host entries configured across multiple camera records with conflicting ports/names

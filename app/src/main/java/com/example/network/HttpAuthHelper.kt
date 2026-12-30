@@ -102,7 +102,7 @@ object HttpAuthHelper {
         readTimeoutMs: Int,
     ): HttpResponse {
         val url = URL(urlStr)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
+        val conn = (LocalNetworkHelper.openConnectionForUrl(url) as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs

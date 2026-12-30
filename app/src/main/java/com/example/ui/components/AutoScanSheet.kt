@@ -148,40 +148,58 @@ fun AutoScanSheet(
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-            } else if (discovery.isScanning) {
-                val progress = if (discovery.totalCount > 0) {
-                    discovery.scannedCount.toFloat() / discovery.totalCount.toFloat()
-                } else {
-                    0f
-                }
-                Text(
-                    text = stringResource(
-                        R.string.scan_running,
-                        discovery.subnetPrefix,
-                        discovery.scannedCount,
-                        discovery.totalCount,
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TacticalCyan,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { progress },
-                    color = TacticalCyan,
-                    trackColor = SlateBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                )
-                Spacer(modifier = Modifier.height(12.dp))
             } else {
-                Text(
-                    text = stringResource(R.string.scan_done, discovery.devices.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LiveEmerald,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
+                if (!discovery.hasInternet) {
+                    Surface(
+                        color = TacticalCyanDim,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lan_only_banner),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                if (discovery.isScanning) {
+                    val progress = if (discovery.totalCount > 0) {
+                        discovery.scannedCount.toFloat() / discovery.totalCount.toFloat()
+                    } else {
+                        0f
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.scan_running,
+                            discovery.subnetPrefix,
+                            discovery.scannedCount,
+                            discovery.totalCount,
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TacticalCyan,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = TacticalCyan,
+                        trackColor = SlateBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                } else {
+                    Text(
+                        text = stringResource(R.string.scan_done, discovery.devices.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LiveEmerald,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
             }
 
             if (discovery.devices.isEmpty() && !discovery.isScanning) {

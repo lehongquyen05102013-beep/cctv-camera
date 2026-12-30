@@ -154,4 +154,17 @@ class VmsCoreLogicTest {
         assertTrue(snap.healthScore < 70)
         assertTrue(snap.recommendations.isNotEmpty())
     }
+
+    @Test
+    fun localNetworkHelper_detectsPrivateLanHostsAndExtractsRtspHost() {
+        assertTrue(com.example.network.LocalNetworkHelper.isPrivateLanHost("192.168.1.105"))
+        assertTrue(com.example.network.LocalNetworkHelper.isPrivateLanHost("10.0.0.5"))
+        assertTrue(com.example.network.LocalNetworkHelper.isPrivateLanHost("172.16.4.20"))
+        assertEquals(false, com.example.network.LocalNetworkHelper.isPrivateLanHost("8.8.8.8"))
+        assertEquals(false, com.example.network.LocalNetworkHelper.isPrivateLanHost("cam.example.com"))
+        assertEquals(
+            "192.168.1.88",
+            com.example.network.LocalNetworkHelper.extractHostFromUrl("rtsp://admin:pass123@192.168.1.88:554/onvif1"),
+        )
+    }
 }

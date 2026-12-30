@@ -81,7 +81,8 @@
     <string name="refresh_presets">Tải preset</string>
     <string name="confirm_delete_title">Xóa camera?</string>
     <string name="confirm_delete_body">Bạn có chắc muốn xóa "%1$s" khỏi danh sách không?</string>
-    <string name="no_internet_banner">Không có kết nối mạng — kiểm tra Wi-Fi hoặc 4G/5G.</string>
+    <string name="no_internet_banner">Không có kết nối Wi-Fi/LAN hoặc 4G/5G — hãy bật Wi-Fi cùng lớp mạng với camera.</string>
+    <string name="lan_only_banner">Chế độ LAN nội bộ (không có Internet) — camera cùng Wi-Fi vẫn quét và xem bình thường; camera từ xa/DDNS cần Internet.</string>
     <string name="save_preset_title">Lưu điểm PTZ hiện tại</string>
     <string name="label_preset_name">Tên preset</string>
 </resources>

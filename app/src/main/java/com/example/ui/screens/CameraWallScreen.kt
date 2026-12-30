@@ -197,7 +197,7 @@ fun CameraWallScreen(
             }
         }
 
-        if (!state.hasNetwork) {
+        if (!state.hasNetwork && !state.hasLocalLan) {
             Surface(
                 color = SignalAmber.copy(alpha = 0.16f),
                 border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.5f)),
@@ -213,6 +213,24 @@ fun CameraWallScreen(
                     Icon(Icons.Default.WifiOff, contentDescription = null, tint = SignalAmber, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(stringResource(R.string.no_internet_banner), style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+            }
+        } else if (!state.hasNetwork && state.hasLocalLan) {
+            Surface(
+                color = TacticalCyanDim,
+                border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Radar, contentDescription = null, tint = TacticalCyan, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.lan_only_banner), style = MaterialTheme.typography.bodySmall, color = TextPrimary)
                 }
             }
         }

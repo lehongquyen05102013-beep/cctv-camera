@@ -136,10 +136,15 @@ fun RtspPlayerView(
             val source = when {
                 streamUrl.startsWith("rtsp://", ignoreCase = true) ||
                     streamUrl.startsWith("rtsps://", ignoreCase = true) -> {
-                    RtspMediaSource.Factory()
+                    val host = com.example.network.LocalNetworkHelper.extractHostFromUrl(streamUrl)
+                    val lanFactory = com.example.network.LocalNetworkHelper.socketFactoryForHost(host)
+                    val rtspFactory = RtspMediaSource.Factory()
                         .setForceUseRtpTcp(effectiveTcp)
                         .setTimeoutMs(6500L)
-                        .createMediaSource(mediaItem)
+                    if (lanFactory != null) {
+                        rtspFactory.setSocketFactory(lanFactory)
+                    }
+                    rtspFactory.createMediaSource(mediaItem)
                 }
 
                 streamUrl.contains(".m3u8", ignoreCase = true) -> {

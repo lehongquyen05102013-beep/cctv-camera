@@ -1,6 +1,7 @@
 package com.example.network
 
 import android.content.Context
+import android.net.Network
 import android.net.wifi.WifiManager
 import com.example.data.CameraBrand
 import com.example.data.CameraUrlBuilder
@@ -15,12 +16,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
 import java.net.NetworkInterface
-import java.net.Socket
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -33,11 +32,13 @@ data class DiscoveryUpdate(
     val totalCount: Int,
     val devices: List<DiscoveredCamera>,
     val hasLocalLan: Boolean,
+    val hasInternet: Boolean = true,
 )
 
 /**
- * Dual-mode LAN auto-discovery:
- * 1) Real WS-Discovery UDP multicast Probe (239.255.255.250:3702) for Axis, Hikvision, Dahua, Reolink, Uniview, Hanwha...
+ * Dual-mode LAN auto-discovery (works on local Wi-Fi/Ethernet even without Internet):
+ * 1) Real WS-Discovery UDP multicast Probe (239.255.255.250:3702) + subnet broadcast fallback,
+ *    bound explicitly to the active Wi-Fi/Ethernet Network so Android won't route it over 4G/5G.
  * 2) Active /24 TCP port probe covering Yoosee (5000), XMeye (8899/34567), Tapo (2020), Foscam (888), RTSP (554)...
  */
 object OnvifDiscovery {
@@ -45,7 +46,11 @@ object OnvifDiscovery {
     private val probePorts = listOf(554, 80, 5000, 8899, 8000, 2020, 8080, 888, 34567, 8554)
 
     fun scanLan(context: Context): Flow<DiscoveryUpdate> = flow {
-        val localIp = findLocalIpv4()
+        val appContext = context.applicationContext
+        val netStatus = LocalNetworkHelper.inspect(appContext)
+        val lanNetwork = LocalNetworkHelper.findLanNetwork(appContext)
+        val localIp = netStatus.localIp.ifBlank { null }
+
         if (localIp == null) {
             emit(
                 DiscoveryUpdate(
@@ -55,6 +60,7 @@ object OnvifDiscovery {
                     totalCount = 0,
                     devices = emptyList(),
                     hasLocalLan = false,
+                    hasInternet = netStatus.hasInternet,
                 ),
             )
             return@flow
@@ -71,11 +77,12 @@ object OnvifDiscovery {
                 totalCount = 254,
                 devices = emptyList(),
                 hasLocalLan = true,
+                hasInternet = netStatus.hasInternet,
             ),
         )
 
-        // Phase 1: WS-Discovery multicast Probe (with MulticastLock)
-        val wsResults = runWsDiscovery(context.applicationContext)
+        // Phase 1: WS-Discovery multicast + subnet broadcast Probe (bound to Wi-Fi/Ethernet)
+        val wsResults = runWsDiscovery(appContext, localIp, prefix, lanNetwork)
         wsResults.forEach { dev ->
             found[dev.host] = dev
         }
@@ -87,12 +94,13 @@ object OnvifDiscovery {
                 totalCount = 254,
                 devices = found.values.sortedBy { it.host },
                 hasLocalLan = true,
+                hasInternet = netStatus.hasInternet,
             ),
         )
 
-        // Phase 2: Fast parallel TCP port scan across /24 subnet (catches Yoosee/XMeye/Tapo behind multicast filters)
+        // Phase 2: Fast parallel TCP port scan across /24 subnet (bound to Wi-Fi/Ethernet)
         val counter = AtomicInteger(0)
-        val semaphore = Semaphore(32)
+        val semaphore = Semaphore(40)
         val hostIndices = (1..254).toList()
 
         for (chunk in hostIndices.chunked(24)) {
@@ -104,11 +112,23 @@ object OnvifDiscovery {
                             if (ip != localIp) {
                                 val open = mutableListOf<Int>()
                                 for (port in probePorts) {
-                                    if (isTcpPortOpen(ip, port, timeoutMs = 170)) {
+                                    if (isTcpPortOpen(ip, port, timeoutMs = 350, lanNetwork = lanNetwork)) {
                                         open.add(port)
                                     }
                                 }
-                                if (open.isNotEmpty() && (554 in open || 5000 in open || 8899 in open || 2020 in open || 34567 in open || 8554 in open || 8000 in open || (80 in open && found.containsKey(ip)))) {
+                                if (
+                                    open.isNotEmpty() && (
+                                        554 in open ||
+                                            5000 in open ||
+                                            8899 in open ||
+                                            2020 in open ||
+                                            34567 in open ||
+                                            8554 in open ||
+                                            8000 in open ||
+                                            888 in open ||
+                                            (80 in open && found.containsKey(ip))
+                                        )
+                                ) {
                                     val existing = found[ip]
                                     val guessedBrand = if (existing != null && existing.detectedBrand != CameraBrand.GENERIC) {
                                         existing.detectedBrand
@@ -156,6 +176,7 @@ object OnvifDiscovery {
                     totalCount = 254,
                     devices = found.values.sortedBy { it.host },
                     hasLocalLan = true,
+                    hasInternet = netStatus.hasInternet,
                 ),
             )
         }
@@ -168,11 +189,17 @@ object OnvifDiscovery {
                 totalCount = 254,
                 devices = found.values.sortedBy { it.host },
                 hasLocalLan = true,
+                hasInternet = netStatus.hasInternet,
             ),
         )
     }.flowOn(Dispatchers.IO)
 
-    private fun runWsDiscovery(appContext: Context): List<DiscoveredCamera> {
+    private fun runWsDiscovery(
+        appContext: Context,
+        localIp: String,
+        prefix: String,
+        lanNetwork: Network?,
+    ): List<DiscoveredCamera> {
         val results = mutableMapOf<String, DiscoveredCamera>()
         val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val multicastLock = wifiManager?.createMulticastLock("cctv_ws_discovery")?.apply {
@@ -183,12 +210,30 @@ object OnvifDiscovery {
             }
         }
 
-        var socket: DatagramSocket? = null
+        var socket: MulticastSocket? = null
         try {
-            socket = DatagramSocket().apply {
+            val localInet = InetAddress.getByName(localIp)
+            socket = MulticastSocket(null).apply {
+                reuseAddress = true
                 soTimeout = 1400
                 broadcast = true
+                bind(InetSocketAddress(localInet, 0))
             }
+            // Bind directly to Wi-Fi/Ethernet so Android won't drop packets when Internet is down
+            if (lanNetwork != null) {
+                try {
+                    lanNetwork.bindSocket(socket)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                val nif = NetworkInterface.getByInetAddress(localInet)
+                if (nif != null) {
+                    socket.networkInterface = nif
+                }
+            } catch (_: Exception) {
+            }
+
             val group = InetAddress.getByName("239.255.255.250")
             val messageId = UUID.randomUUID().toString()
             val probeXml = """
@@ -210,10 +255,17 @@ object OnvifDiscovery {
                 </e:Envelope>
             """.trimIndent().toByteArray(Charsets.UTF_8)
 
-            // Send twice to reduce UDP packet loss
-            val packet = DatagramPacket(probeXml, probeXml.size, group, 3702)
-            socket.send(packet)
-            socket.send(packet)
+            // Send multicast twice to reduce UDP loss
+            val multicastPacket = DatagramPacket(probeXml, probeXml.size, group, 3702)
+            socket.send(multicastPacket)
+            socket.send(multicastPacket)
+
+            // Also send subnet broadcast fallback for routers that block multicast
+            try {
+                val bcast = InetAddress.getByName("$prefix.255")
+                socket.send(DatagramPacket(probeXml, probeXml.size, bcast, 3702))
+            } catch (_: Exception) {
+            }
 
             val buf = ByteArray(8192)
             val deadline = System.currentTimeMillis() + 2600L
@@ -255,7 +307,7 @@ object OnvifDiscovery {
                 }
             }
         } catch (_: Exception) {
-            // Network may block multicast UDP
+            // Network may block multicast UDP; Phase 2 TCP scan still runs
         } finally {
             socket?.close()
             try {
@@ -266,35 +318,19 @@ object OnvifDiscovery {
         return results.values.toList()
     }
 
-    private fun isTcpPortOpen(host: String, port: Int, timeoutMs: Int): Boolean {
+    private fun isTcpPortOpen(
+        host: String,
+        port: Int,
+        timeoutMs: Int,
+        lanNetwork: Network?,
+    ): Boolean {
         return try {
-            Socket().use { socket ->
+            LocalNetworkHelper.createSocketForHost(host, lanNetwork).use { socket ->
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
                 true
             }
         } catch (_: Exception) {
             false
-        }
-    }
-
-    private fun findLocalIpv4(): String? {
-        return try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-            for (intf in interfaces) {
-                if (!intf.isUp || intf.isLoopback) continue
-                val name = intf.name.lowercase()
-                if (name.startsWith("rmnet") || name.startsWith("tun") || name.startsWith("dummy")) {
-                    continue
-                }
-                for (addr in intf.inetAddresses) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                        return addr.hostAddress
-                    }
-                }
-            }
-            null
-        } catch (_: Exception) {
-            null
         }
     }
 }
