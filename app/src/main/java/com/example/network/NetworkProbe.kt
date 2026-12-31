@@ -9,7 +9,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
 
 data class ProbeMetrics(
     val host: String,
@@ -60,31 +59,50 @@ object NetworkProbe {
                 error = "Không phân giải được DNS/DDNS: ${cleanHost}"
             )
         }
+        if (LocalNetworkHelper.isLocalHost(resolvedIp) && !LocalNetworkHelper.hasPermission()) {
+            return@withContext ProbeMetrics(
+                host = cleanHost,
+                port = port,
+                resolvedIp = resolvedIp,
+                error = LocalNetworkHelper.friendlyErrorMessage(error = null, host = resolvedIp)
+            )
+        }
         val latencies = mutableListOf<Int>()
         var failures = 0
+        var lastError: Throwable? = null
         repeat(samples.coerceIn(1, 10)) {
             val start = System.nanoTime()
-            val ok = runCatching {
-                Socket().use { socket ->
+            val result = runCatching {
+                LocalNetworkHelper.createSocket(resolvedIp).use { socket ->
                     socket.connect(InetSocketAddress(resolvedIp, port), timeoutMs)
                 }
-            }.isSuccess
-            if (ok) {
+            }
+            if (result.isSuccess) {
                 val ms = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
                 latencies.add(ms)
             } else {
+                lastError = result.exceptionOrNull()
                 failures++
             }
         }
         val loss = (failures.toFloat() / samples.coerceIn(1, 10).toFloat()) * 100f
         if (latencies.isEmpty()) {
+            val detail = if (lastError != null) {
+                LocalNetworkHelper.friendlyErrorMessage(
+                    error = lastError,
+                    host = resolvedIp,
+                    fallback = "Không phản hồi TCP ($resolvedIp:$port)"
+                )
+            } else {
+                "Không phản hồi TCP ($resolvedIp:$port)"
+            }
             ProbeMetrics(
                 host = cleanHost,
                 port = port,
                 resolvedIp = resolvedIp,
                 packetLossPct = 100f,
                 reachable = false,
-                error = "Không phản hồi TCP ($resolvedIp:$port)"
+                error = detail
             )
         } else {
             ProbeMetrics(
@@ -106,6 +124,9 @@ object NetworkProbe {
         ports: List<Int> = listOf(554, 80, 8899, 8000, 8554),
         onProgress: (Float) -> Unit = {}
     ): List<DiscoveredLanHost> = withContext(Dispatchers.IO) {
+        if (!LocalNetworkHelper.hasPermission()) {
+            return@withContext emptyList()
+        }
         val cleanPrefix = subnetPrefix.trim().trimEnd('.')
         val semaphore = Semaphore(28)
         var done = 0
@@ -120,7 +141,7 @@ object NetworkProbe {
                         for (port in ports) {
                             val start = System.nanoTime()
                             val ok = runCatching {
-                                Socket().use { s ->
+                                LocalNetworkHelper.createSocket(ip).use { s ->
                                     s.connect(InetSocketAddress(ip, port), 260)
                                 }
                             }.isSuccess

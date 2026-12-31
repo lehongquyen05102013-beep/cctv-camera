@@ -32,6 +32,11 @@ data class DiscoveredOnvifDevice(
         }
 }
 
+data class OnvifDiscoveryResult(
+    val devices: List<DiscoveredOnvifDevice> = emptyList(),
+    val error: String = ""
+)
+
 /**
  * Real WS-Discovery multicast probe (239.255.255.250:3702) for ONVIF NetworkVideoTransmitter devices.
  */
@@ -39,14 +44,31 @@ object OnvifDiscoveryClient {
     private const val MULTICAST_ADDR = "239.255.255.250"
     private const val MULTICAST_PORT = 3702
 
-    suspend fun discover(context: Context, timeoutMs: Int = 3500): List<DiscoveredOnvifDevice> =
+    suspend fun discover(context: Context, timeoutMs: Int = 3500): List<DiscoveredOnvifDevice> {
+        return discoverWithStatus(context, timeoutMs).devices
+    }
+
+    suspend fun discoverWithStatus(context: Context, timeoutMs: Int = 3500): OnvifDiscoveryResult =
         withContext(Dispatchers.IO) {
+            com.example.network.LocalNetworkHelper.init(context)
+            if (!com.example.network.LocalNetworkHelper.hasPermission(context)) {
+                return@withContext OnvifDiscoveryResult(
+                    error = com.example.network.LocalNetworkHelper.friendlyErrorMessage(context, null)
+                )
+            }
+            if (com.example.network.LocalNetworkHelper.hasOnlyCellular(context)) {
+                return@withContext OnvifDiscoveryResult(
+                    error = "Điện thoại đang chỉ dùng 4G/5G — hãy kết nối Wi-Fi cùng mạng với camera để dò ONVIF."
+                )
+            }
+
             val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             val multicastLock = wifiManager?.createMulticastLock("cctv_onvif_discovery")?.apply {
                 setReferenceCounted(false)
                 runCatching { acquire() }
             }
             val found = linkedMapOf<String, DiscoveredOnvifDevice>()
+            var lastError = ""
             var socket: DatagramSocket? = null
             try {
                 val messageId = "uuid:${UUID.randomUUID()}"
@@ -75,6 +97,8 @@ object OnvifDiscoveryClient {
                     soTimeout = 600
                     broadcast = true
                 }
+                com.example.network.LocalNetworkHelper.bindDatagramSocket(context, socket)
+
                 val sendPacket = DatagramPacket(sendBytes, sendBytes.size, target, MULTICAST_PORT)
                 socket.send(sendPacket)
 
@@ -93,15 +117,20 @@ object OnvifDiscoveryClient {
                         // continue listening until deadline
                     }
                 }
-            } catch (_: Exception) {
-                // Network may block multicast on cellular or isolated Wi-Fi
+            } catch (e: Exception) {
+                lastError = com.example.network.LocalNetworkHelper.friendlyErrorMessage(
+                    context = context,
+                    error = e,
+                    host = MULTICAST_ADDR,
+                    fallback = "Mạng hiện tại chặn WS-Discovery multicast (UDP 3702)."
+                )
             } finally {
                 runCatching { socket?.close() }
                 runCatching {
                     if (multicastLock?.isHeld == true) multicastLock.release()
                 }
             }
-            found.values.toList()
+            OnvifDiscoveryResult(devices = found.values.toList(), error = lastError)
         }
 
     private fun parseProbeMatch(xml: String, fallbackIp: String): DiscoveredOnvifDevice? {

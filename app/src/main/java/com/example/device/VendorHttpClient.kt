@@ -52,7 +52,11 @@ object VendorHttpClient {
         timeoutMs: Long
     ): Result<VendorHttpResponse> = withContext(Dispatchers.IO) {
         runCatching {
-            val client = TlsSecurityConfig.buildPinnedOrStandardClient(certPinSha256, timeoutMs)
+            val host = com.example.network.LocalNetworkHelper.extractHost(url).orEmpty()
+            if (com.example.network.LocalNetworkHelper.isLocalHost(host) && !com.example.network.LocalNetworkHelper.hasPermission()) {
+                throw SecurityException(com.example.network.LocalNetworkHelper.friendlyErrorMessage(error = null, host = host))
+            }
+            val client = TlsSecurityConfig.buildPinnedOrStandardClient(certPinSha256, timeoutMs, targetUrl = url)
             val req1 = Request.Builder().url(url).method(method, body).build()
             client.newCall(req1).execute().use { r1 ->
                 val banner = r1.header("Server").orEmpty()

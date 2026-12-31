@@ -426,7 +426,11 @@ object VapixPtzClient {
         password: String,
         certPinSha256: String?
     ): Result<String> = runCatching {
-        val client = TlsSecurityConfig.buildPinnedOrStandardClient(certPinSha256, 6_000L)
+        val host = com.example.network.LocalNetworkHelper.extractHost(url).orEmpty()
+        if (com.example.network.LocalNetworkHelper.isLocalHost(host) && !com.example.network.LocalNetworkHelper.hasPermission()) {
+            throw SecurityException(com.example.network.LocalNetworkHelper.friendlyErrorMessage(error = null, host = host))
+        }
+        val client = TlsSecurityConfig.buildPinnedOrStandardClient(certPinSha256, 6_000L, targetUrl = url)
         val uri = URI(url)
         val hostKey = "${uri.scheme}:${uri.host}:${uri.port}"
 

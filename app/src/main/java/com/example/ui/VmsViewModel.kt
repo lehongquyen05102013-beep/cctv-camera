@@ -39,6 +39,7 @@ import com.example.device.ModelProfileStore
 import com.example.monitoring.VmsNotificationHelper
 import com.example.network.BandwidthManager
 import com.example.network.DiscoveredLanHost
+import com.example.network.LocalNetworkHelper
 import com.example.network.NetworkAnalyzer
 import com.example.network.NetworkProbe
 import com.example.network.NetworkSnapshot
@@ -423,6 +424,18 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         certPin: String? = null,
         brandHint: BrandId = BrandId.GENERIC
     ): DeviceCapabilityReport {
+        if (LocalNetworkHelper.isLocalHost(host) && !LocalNetworkHelper.hasPermission(appContext)) {
+            val msg = LocalNetworkHelper.friendlyErrorMessage(appContext, null, host)
+            val report = DeviceCapabilityReport(
+                streamCapability = com.example.device.CapabilityEntry(
+                    com.example.device.CapabilityStatus.REQUIRES_NETWORK_ACCESS,
+                    msg
+                ),
+                stepsLog = listOf("Chặn do thiếu quyền Mạng cục bộ (ACCESS_LOCAL_NETWORK).")
+            )
+            _lastDetectionReport.value = report
+            return report
+        }
         val report = AutoModelDetector.detect(
             host = host,
             rtspPort = rtspPort,
@@ -660,14 +673,22 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
     fun runOnvifDiscovery() {
         if (_isScanningOnvif.value) return
         viewModelScope.launch {
+            _networkSnapshot.value = NetworkAnalyzer.captureSnapshot(appContext)
+            if (!LocalNetworkHelper.hasPermission(appContext)) {
+                showMessage(LocalNetworkHelper.friendlyErrorMessage(appContext, null))
+                return@launch
+            }
             _isScanningOnvif.value = true
             _onvifDevices.value = emptyList()
-            val found = OnvifDiscoveryClient.discover(appContext, timeoutMs = 4_000)
-            _onvifDevices.value = found
+            val result = OnvifDiscoveryClient.discoverWithStatus(appContext, timeoutMs = 4_000)
+            _onvifDevices.value = result.devices
             _isScanningOnvif.value = false
             showMessage(
-                if (found.isEmpty()) "Không tìm thấy thiết bị ONVIF qua multicast trên mạng hiện tại."
-                else "Phát hiện ${found.size} thiết bị ONVIF."
+                when {
+                    result.devices.isNotEmpty() -> "Phát hiện ${result.devices.size} thiết bị ONVIF."
+                    result.error.isNotBlank() -> result.error
+                    else -> "Không tìm thấy thiết bị ONVIF qua multicast trên mạng hiện tại."
+                }
             )
         }
     }
@@ -677,6 +698,14 @@ class VmsViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val snap = NetworkAnalyzer.captureSnapshot(appContext)
             _networkSnapshot.value = snap
+            if (!LocalNetworkHelper.hasPermission(appContext)) {
+                showMessage(LocalNetworkHelper.friendlyErrorMessage(appContext, null))
+                return@launch
+            }
+            if (snap.isCellularOnly) {
+                showMessage("Điện thoại đang chỉ dùng 4G/5G — hãy kết nối Wi-Fi cùng mạng với camera để quét LAN.")
+                return@launch
+            }
             val prefix = customPrefix?.trim()?.takeIf { it.isNotBlank() } ?: snap.subnetPrefix
             _isScanningLan.value = true
             _lanScanProgress.value = 0f

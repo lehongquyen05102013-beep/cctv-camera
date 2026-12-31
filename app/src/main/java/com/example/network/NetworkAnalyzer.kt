@@ -5,8 +5,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 data class NetworkSnapshot(
     val connected: Boolean = false,
@@ -16,28 +14,47 @@ data class NetworkSnapshot(
     val downstreamKbps: Int = 0,
     val upstreamKbps: Int = 0,
     val signalDbm: Int? = null,
-    val qualityLabel: String = "Không xác định"
+    val qualityLabel: String = "Không xác định",
+    val hasLocalLanInterface: Boolean = false,
+    val hasInternet: Boolean = false,
+    val isCellularOnly: Boolean = false,
+    val hasLocalNetworkPermission: Boolean = true
 )
 
 /**
  * Inspects real Android network interface, IPv4 subnet, link bandwidth, and Wi-Fi signal strength.
+ * Prefers local Ethernet/Wi-Fi LAN networks even when they have no internet (e.g. isolated CCTV LAN)
+ * while mobile data serves as the active internet route.
  */
 object NetworkAnalyzer {
     fun captureSnapshot(context: Context): NetworkSnapshot {
+        LocalNetworkHelper.init(context)
+        val hasLocalPerm = LocalNetworkHelper.hasPermission(context)
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return NetworkSnapshot()
-        val network = cm.activeNetwork ?: return NetworkSnapshot()
-        val caps = cm.getNetworkCapabilities(network) ?: return NetworkSnapshot()
+            ?: return NetworkSnapshot(hasLocalNetworkPermission = hasLocalPerm)
+
+        val lanNetwork = LocalNetworkHelper.findLocalLanNetwork(context)
+        val activeNetwork = cm.activeNetwork
+        val targetNetwork = lanNetwork ?: activeNetwork
+            ?: return NetworkSnapshot(hasLocalNetworkPermission = hasLocalPerm)
+        val caps = cm.getNetworkCapabilities(targetNetwork)
+            ?: return NetworkSnapshot(hasLocalNetworkPermission = hasLocalPerm)
+
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val hasLan = lanNetwork != null
+        val isCellularOnly = !hasLan && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
 
         val transport = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                if (hasInternet) "Ethernet" else "Ethernet (LAN nội bộ)"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                if (hasInternet) "Wi-Fi" else "Wi-Fi (LAN nội bộ)"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Di động"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
             else -> "Mạng khác"
         }
 
-        val localIp = findLocalIpv4()
+        val localIp = LocalNetworkHelper.getIpv4ForNetwork(context, targetNetwork)
         val subnetPrefix = localIp?.substringBeforeLast('.') ?: "192.168.1"
         val downKbps = caps.linkDownstreamBandwidthKbps.coerceAtLeast(0)
         val upKbps = caps.linkUpstreamBandwidthKbps.coerceAtLeast(0)
@@ -57,7 +74,8 @@ object NetworkAnalyzer {
         }
 
         val quality = when {
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "Nội bộ (LAN)"
+            !hasLocalPerm -> "Bị chặn quyền LAN"
+            !hasInternet && hasLan -> "Nội bộ (LAN)"
             downKbps >= 50_000 && (rssiDbm == null || rssiDbm >= -62) -> "Xuất sắc"
             downKbps >= 15_000 && (rssiDbm == null || rssiDbm >= -72) -> "Tốt"
             downKbps >= 3_000 -> "Trung bình"
@@ -72,26 +90,11 @@ object NetworkAnalyzer {
             downstreamKbps = downKbps,
             upstreamKbps = upKbps,
             signalDbm = rssiDbm,
-            qualityLabel = quality
+            qualityLabel = quality,
+            hasLocalLanInterface = hasLan,
+            hasInternet = hasInternet,
+            isCellularOnly = isCellularOnly,
+            hasLocalNetworkPermission = hasLocalPerm
         )
-    }
-
-    private fun findLocalIpv4(): String? {
-        return runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-            while (interfaces.hasMoreElements()) {
-                val ni = interfaces.nextElement()
-                if (!ni.isUp || ni.isLoopback) continue
-                val addrs = ni.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        val ip = addr.hostAddress
-                        if (!ip.isNullOrBlank()) return ip
-                    }
-                }
-            }
-            null
-        }.getOrNull()
     }
 }

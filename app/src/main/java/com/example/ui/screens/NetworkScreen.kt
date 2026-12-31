@@ -21,7 +21,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -43,7 +45,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.camera.CameraDevice
 import com.example.camera.CameraStatus
 import com.example.network.DiscoveredLanHost
@@ -72,7 +76,9 @@ fun NetworkScreen(
     lanScanProgress: Float,
     lanHosts: List<DiscoveredLanHost>,
     probeInProgress: Boolean,
-    lastProbeMetrics: ProbeMetrics?
+    lastProbeMetrics: ProbeMetrics?,
+    onRequestLocalNetworkPermission: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {}
 ) {
     var subnetInput by remember(network.subnetPrefix) { mutableStateOf(network.subnetPrefix) }
     var probeHost by remember { mutableStateOf("") }
@@ -103,6 +109,96 @@ fun NetworkScreen(
             }
         }
 
+        // Android 17 Local Network permission warning card
+        if (!network.hasLocalNetworkPermission) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, AlertCrimson.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Security,
+                                contentDescription = stringResource(R.string.lan_perm_title),
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.lan_perm_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.lan_perm_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRequestLocalNetworkPermission,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("grant_lan_permission_button")
+                            ) {
+                                Text(stringResource(R.string.action_grant_lan), maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppSettings,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("open_lan_settings_button")
+                            ) {
+                                Text(stringResource(R.string.action_open_settings), maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cellular-only warning card
+        if (network.isCellularOnly) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = CautionAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, CautionAmber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WifiOff,
+                            contentDescription = "Chưa kết nối Wi-Fi LAN",
+                            tint = CautionAmber
+                        )
+                        Text(
+                            text = "Điện thoại đang chỉ dùng 4G/5G. Hãy kết nối Wi-Fi cùng mạng với camera/đầu ghi để quét LAN và xem trực tiếp nội bộ.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
         // Network Analyzer card
         item {
             Surface(
@@ -116,11 +212,16 @@ fun NetworkScreen(
                     Text(
                         text = "Loại: ${network.transportLabel} • Chất lượng: ${network.qualityLabel}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (network.connected) SignalEmerald else AlertCrimson
+                        color = if (network.connected && network.hasLocalNetworkPermission) SignalEmerald else AlertCrimson
                     )
                     Text(
                         text = "IP thiết bị: ${network.localIp} • Dải mạng: ${network.subnetPrefix}.0/24",
                         style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = "Quyền mạng cục bộ: " + if (network.hasLocalNetworkPermission) "Đã cấp" else "Chưa cấp (bị chặn LAN)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (network.hasLocalNetworkPermission) SignalEmerald else AlertCrimson
                     )
                     Text(
                         text = "Tải xuống: ${network.downstreamKbps / 1000} Mbps • Tải lên: ${network.upstreamKbps / 1000} Mbps" +

@@ -17,21 +17,28 @@ import javax.net.ssl.X509TrustManager
  */
 object TlsSecurityConfig {
 
-    fun buildStandardClient(timeoutMs: Long = 6_000L): OkHttpClient {
-        return OkHttpClient.Builder()
+    fun buildStandardClient(
+        timeoutMs: Long = 6_000L,
+        targetUrl: String? = null
+    ): OkHttpClient {
+        val builder = OkHttpClient.Builder()
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
-            .build()
+        com.example.network.LocalNetworkHelper.createSocketFactoryForUrl(targetUrl)?.let { sf ->
+            builder.socketFactory(sf)
+        }
+        return builder.build()
     }
 
     fun buildPinnedOrStandardClient(
         pinnedSha256Hex: String?,
-        timeoutMs: Long = 6_000L
+        timeoutMs: Long = 6_000L,
+        targetUrl: String? = null
     ): OkHttpClient {
         val cleanPin = pinnedSha256Hex?.replace(":", "")?.trim()?.uppercase()
-        if (cleanPin.isNullOrEmpty()) return buildStandardClient(timeoutMs)
+        if (cleanPin.isNullOrEmpty()) return buildStandardClient(timeoutMs, targetUrl)
 
         val defaultTmf = TrustManagerFactory.getInstance(
             TrustManagerFactory.getDefaultAlgorithm()
@@ -67,13 +74,16 @@ object TlsSecurityConfig {
             init(null, arrayOf(pinningManager), null)
         }
 
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, pinningManager)
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
-            .build()
+        com.example.network.LocalNetworkHelper.createSocketFactoryForUrl(targetUrl)?.let { sf ->
+            builder.socketFactory(sf)
+        }
+        return builder.build()
     }
 
     fun sha256Hex(bytes: ByteArray): String {

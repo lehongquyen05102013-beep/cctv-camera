@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.MediaSource
+import com.example.network.LocalNetworkHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -194,16 +195,23 @@ class RtspStreamController(
 
                 override fun onPlayerError(error: PlaybackException) {
                     StreamBitrateTracker.removeStream(trackerId)
-                    val cause = error.cause?.message ?: error.message ?: "Lỗi phát luồng RTSP"
+                    val friendly = LocalNetworkHelper.friendlyErrorMessage(
+                        context = appContext,
+                        error = error.cause ?: error,
+                        host = currentHost,
+                        fallback = error.cause?.message ?: error.message ?: "Lỗi phát luồng RTSP"
+                    )
                     _telemetry.value = _telemetry.value.copy(
                         isPlaying = false,
                         isBuffering = false,
                         bitrateKbps = 0,
-                        errorMessage = "${error.errorCodeName}: ${cause.take(120)}"
+                        errorMessage = "${error.errorCodeName}: ${friendly.take(140)}"
                     )
                 }
             })
         }
+
+    private var currentHost: String = ""
 
     fun startStream(authenticatedRtspUrl: String) {
         if (authenticatedRtspUrl.isBlank()) {
@@ -216,11 +224,26 @@ class RtspStreamController(
             )
             return
         }
+        val host = LocalNetworkHelper.extractHost(authenticatedRtspUrl).orEmpty()
+        currentHost = host
+        if (LocalNetworkHelper.isLocalHost(host) && !LocalNetworkHelper.hasPermission(appContext)) {
+            StreamBitrateTracker.removeStream(trackerId)
+            _telemetry.value = _telemetry.value.copy(
+                isPlaying = false,
+                isBuffering = false,
+                bitrateKbps = 0,
+                errorMessage = LocalNetworkHelper.friendlyErrorMessage(appContext, null, host)
+            )
+            return
+        }
         val mediaItem = MediaItem.fromUri(Uri.parse(authenticatedRtspUrl))
-        val mediaSource: MediaSource = RtspMediaSource.Factory()
+        val factory = RtspMediaSource.Factory()
             .setForceUseRtpTcp(forceTcp)
             .setTimeoutMs(8_000L)
-            .createMediaSource(mediaItem)
+        LocalNetworkHelper.createSocketFactoryForHost(host, appContext)?.let { sf ->
+            factory.setSocketFactory(sf)
+        }
+        val mediaSource: MediaSource = factory.createMediaSource(mediaItem)
 
         lastCountersTimeMs = 0L
         lastRenderedBuffers = 0

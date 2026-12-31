@@ -1,5 +1,6 @@
 package com.example.rtsp
 
+import com.example.network.LocalNetworkHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -43,9 +44,16 @@ object RtspProbeClient {
             )
             val isTls = uri.scheme?.equals("rtsps", ignoreCase = true) == true
             val port = if (uri.port > 0) uri.port else if (isTls) 322 else 554
+            if (LocalNetworkHelper.isLocalHost(host) && !LocalNetworkHelper.hasPermission()) {
+                return@withContext RtspProbeResult(
+                    reachable = false,
+                    latencyMs = -1,
+                    error = LocalNetworkHelper.friendlyErrorMessage(error = null, host = host)
+                )
+            }
             var socket: Socket? = null
             try {
-                val baseSocket = Socket()
+                val baseSocket = LocalNetworkHelper.createSocket(host)
                 baseSocket.connect(InetSocketAddress(host, port), timeoutMs)
                 baseSocket.soTimeout = timeoutMs
                 socket = if (isTls) {
@@ -103,7 +111,11 @@ object RtspProbeClient {
                 return@withContext RtspProbeResult(
                     reachable = false,
                     latencyMs = -1,
-                    error = e.message?.take(120) ?: "Không thể kết nối RTSP"
+                    error = LocalNetworkHelper.friendlyErrorMessage(
+                        error = e,
+                        host = host,
+                        fallback = "Không thể kết nối RTSP"
+                    )
                 )
             } finally {
                 runCatching { socket?.close() }
